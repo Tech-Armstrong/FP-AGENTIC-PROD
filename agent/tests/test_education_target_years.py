@@ -117,9 +117,9 @@ class TestComputeEducationTargetYears:
         t = compute_education_target_years(_child(ug_stream="MBBS", pg_stream="MD"), DOB_DATE)
         assert t["ug_start_year"] == UG_START
         assert t["ug_duration"] == 5
-        assert t["ug_target_year"] == UG_START + 5
+        assert t["ug_target_year"] == UG_START
         assert t["pg_duration"] == 3
-        assert t["pg_target_year"] == UG_START + 5 + 3
+        assert t["pg_target_year"] == UG_START + 5
 
     def test_btech_bcom_bba(self):
         assert compute_education_target_years(_child(ug_stream="B.Tech", pg_stream="NA", pg_dest="NA"), DOB_DATE)["ug_duration"] == 4
@@ -128,15 +128,15 @@ class TestComputeEducationTargetYears:
 
     def test_bcom_mba(self):
         t = compute_education_target_years(_child(ug_stream="BCom", pg_stream="MBA"), DOB_DATE)
-        assert t["ug_target_year"] == UG_START + 3
+        assert t["ug_target_year"] == UG_START
         assert t["pg_duration"] == 2
-        assert t["pg_target_year"] == UG_START + 3 + 2
+        assert t["pg_target_year"] == UG_START + 3
 
     def test_engineering_mtech(self):
         t = compute_education_target_years(_child(ug_stream="B.Tech", pg_stream="MTech"), DOB_DATE)
-        assert t["ug_target_year"] == UG_START + 4
+        assert t["ug_target_year"] == UG_START
         assert t["pg_duration"] == 2
-        assert t["pg_target_year"] == UG_START + 4 + 2
+        assert t["pg_target_year"] == UG_START + 4
 
     def test_na_skips_pg(self):
         t = compute_education_target_years(
@@ -152,7 +152,7 @@ class TestComputeEducationTargetYears:
             DOB_DATE,
         )
         assert t["ug_duration"] == 6
-        assert t["ug_target_year"] == UG_START + 6
+        assert t["ug_target_year"] == UG_START
 
     def test_pg_other_uses_course_duration_pg(self):
         t = compute_education_target_years(
@@ -160,7 +160,7 @@ class TestComputeEducationTargetYears:
             DOB_DATE,
         )
         assert t["pg_duration"] == 2
-        assert t["pg_target_year"] == UG_START + 4 + 2
+        assert t["pg_target_year"] == UG_START + 4
 
     def test_unknown_ug_stream_defaults_to_four(self):
         t = compute_education_target_years(_child(ug_stream="Mystery", pg_stream="NA", pg_dest="NA"), DOB_DATE)
@@ -188,8 +188,8 @@ def test_calculate_education_funding_graph_path_and_future_costs(mock_date_modul
     goals = cd["education_planning_summary"]
     by_child = cd["education_target_years_by_child"]["TestKid"]
 
-    assert by_child["ug_target_year"] == UG_START + 5
-    assert by_child["pg_target_year"] == UG_START + 5 + 3
+    assert by_child["ug_target_year"] == UG_START
+    assert by_child["pg_target_year"] == UG_START + 5
 
     ug_goals = [g for g in goals if g["type"] == "UG"]
     pg_goals = [g for g in goals if g["type"] == "PG"]
@@ -198,13 +198,13 @@ def test_calculate_education_funding_graph_path_and_future_costs(mock_date_modul
 
     ug = ug_goals[0]
     pg = pg_goals[0]
-    assert ug["target_year"] == UG_START + 5
-    assert pg["target_year"] == UG_START + 5 + 3
+    assert ug["target_year"] == UG_START
+    assert pg["target_year"] == UG_START + 5
     assert ug["ug_duration"] == 5
     assert pg["pg_duration"] == 3
 
-    expected_ug_fv = round(calculate_future_value(1_000_000, 0.06, UG_START + 5 - FIXED_TODAY.year), 2)
-    expected_pg_fv = round(calculate_future_value(1_200_000, 0.06, UG_START + 5 + 3 - FIXED_TODAY.year), 2)
+    expected_ug_fv = round(calculate_future_value(1_000_000, 0.06, UG_START - FIXED_TODAY.year), 2)
+    expected_pg_fv = round(calculate_future_value(1_200_000, 0.06, UG_START + 5 - FIXED_TODAY.year), 2)
     assert ug["future_cost"] == expected_ug_fv
     assert pg["future_cost"] == expected_pg_fv
 
