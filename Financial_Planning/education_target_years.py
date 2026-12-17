@@ -101,9 +101,11 @@ def compute_education_target_years(
     ug_start_year = ug_start_year_from_dob(dob)
     ug_stream = child.get("graduation_stream")
     ug_duration = resolve_duration(ug_stream, _ug_other_duration(child), DEFAULT_UG_DURATION)
-    # ug_target_year drives workflow inflation (years_to_goal); equals program end year.
-    ug_target_year = ug_start_year + ug_duration
-    ug_end_year = ug_target_year
+    # ug_target_year drives workflow inflation (years_to_goal) and the funding deadline.
+    # It is the UG START year: fees fall due when the course begins, so the corpus
+    # must be ready then (not when the course ends).
+    ug_end_year = ug_start_year + ug_duration
+    ug_target_year = ug_start_year
 
     pg_stream_raw = child.get("post_graduation_stream")
     pg_duration = resolve_duration(pg_stream_raw, _pg_other_duration(child), DEFAULT_UG_DURATION)
@@ -116,9 +118,9 @@ def compute_education_target_years(
         dest = str(child.get("post_graduation_destination") or "").strip().upper()
         if dest not in ("", "NA", "NONE"):
             # pg_target_year = funding year = PG start (= UG end); not PG program completion.
-            pg_target_year = ug_target_year
+            pg_target_year = ug_end_year
             pg_start_year = pg_target_year
-            pg_end_year = ug_target_year + pg_duration
+            pg_end_year = ug_end_year + pg_duration
             pg_program_end_year = pg_end_year
 
     return {
