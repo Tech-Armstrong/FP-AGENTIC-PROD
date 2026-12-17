@@ -60,6 +60,9 @@ class ClientState(TypedDict):
     term_insurance_summary: dict
     wealth_at_retirement: dict
     retirement_annuity: dict
+    loan_prepayment_engine : dict             # plan 0011: full output of the deterministic prepayment engine
+    optimization_score : float                # plan 0011: total economic benefit of the selected loan strategy
+    selected_scenario_index : int             # plan 0011: 0 = prepayment scenario kept, -1 = no-prepayment baseline
 
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add]

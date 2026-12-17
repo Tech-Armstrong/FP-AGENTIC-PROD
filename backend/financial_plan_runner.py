@@ -348,6 +348,82 @@ def _build_education_targets_preview(state: dict, client_payload: dict) -> list[
     return rows
 
 
+def _build_loan_prepayment_preview(state: dict) -> dict | None:
+    """Compact view of the loan prepayment engine output (plan 0011). None when there are no loans."""
+    ola = state.get("optimal_loan_allocation")
+    engine = ola.get("engine") if isinstance(ola, dict) else None
+    if not isinstance(engine, dict) or not engine:
+        engine = state.get("loan_prepayment_engine")
+    if not isinstance(engine, dict) or not engine.get("per_loan"):
+        return None
+
+    rejection = engine.get("goal_safeguard_rejection") or None
+    afford = engine.get("affordability") or {}
+    audit = engine.get("audit") or {}
+    today = engine.get("liquidity_today") or {}
+
+    loans = []
+    for p in engine.get("per_loan") or []:
+        if not isinstance(p, dict):
+            continue
+        outcome = p.get("outcome") or {}
+        comparison = p.get("comparison") or {}
+        payments = [e for e in (p.get("schedule") or []) if isinstance(e, dict) and (e.get("amount") or 0) > 0]
+        row = {
+            "type": p.get("type"),
+            "priority_score": (p.get("priority") or {}).get("score"),
+            "strategy": p.get("strategy"),
+            "treatment": p.get("treatment"),
+            "total_prepaid": outcome.get("total_prepaid"),
+            "interest_saved": outcome.get("interest_saved"),
+            "economic_benefit": comparison.get("economic_benefit"),
+            "new_close_date": outcome.get("new_close_date"),
+            "revised_emi": outcome.get("revised_emi"),
+            "reason": p.get("reason"),
+            "payments": [
+                {"date": e.get("date"), "amount": e.get("amount"), "reason": e.get("reason")}
+                for e in payments[:6]
+            ],
+        }
+        if rejection:
+            # The schedule was rejected because it reduced goal funding: show what is recommended.
+            row.update(
+                {
+                    "rejected_strategy": p.get("strategy"),
+                    "strategy": "no_extra_payment",
+                    "treatment": None,
+                    "total_prepaid": 0,
+                    "interest_saved": 0,
+                    "economic_benefit": 0,
+                    "new_close_date": outcome.get("baseline_close_date"),
+                    "revised_emi": outcome.get("emi_before"),
+                    "reason": "rejected: reduced goal funding",
+                    "payments": [],
+                }
+            )
+        loans.append(row)
+
+    preview = {
+        "affordability": {
+            "emi_ratio": afford.get("emi_ratio"),
+            "status": afford.get("status"),
+            "notes": afford.get("notes") or [],
+        },
+        "recommended_strategy_by_loan": loans,
+        "liquidity_today": {
+            "eligible_assets": today.get("eligible_assets"),
+            "emergency_reserve_required": today.get("emergency_reserve_required"),
+            "additional_reserve": today.get("additional_reserve"),
+            "near_term_reserve": today.get("near_term_reserve"),
+            "safe_capacity": today.get("safe_capacity"),
+        },
+        "missing_inputs": audit.get("missing_inputs") or [],
+        "advisor_approval_status": audit.get("advisor_approval_status") or "pending_advisor_review",
+        "goal_safeguard_rejection": rejection,
+    }
+    return json.loads(json.dumps(preview, default=str))
+
+
 def summarize_plan_state(state: dict) -> dict:
     """Compact view for API / UI (full state can be very large)."""
     cd = state.get("client_data") or {}
@@ -735,6 +811,7 @@ def summarize_plan_state(state: dict) -> dict:
         "sorted_goals_preview": goal_rows,
         "goal_allocation_preview": alloc_preview,
         "loans_exist": state.get("loans_exist"),
+        "loan_prepayment_preview": _build_loan_prepayment_preview(state),
         "final_unused_monthly_surplus": state.get("final_unused_monthly_surplus"),
         "retirement_goal_preview": (state.get("retirement_goal") or [])[:2]
         if isinstance(state.get("retirement_goal"), list)

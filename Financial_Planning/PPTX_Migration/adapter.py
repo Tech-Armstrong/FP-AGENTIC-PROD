@@ -502,6 +502,31 @@ def _ssy_holdings(fs):
 
 # ------------------------------------------------------- slides 8, 9
 
+_NO_PREPAY_REASONS = {
+    "no_positive_economic_benefit": "investments are expected to earn more than the loan costs",
+    "investment_return_exceeds_loan_rate": "investments are expected to earn more than the loan costs",
+    "no_material_economic_benefit": "the saving is too small to justify using liquid funds",
+    "affordability_unresolved": "household EMIs are already high",
+    "high_stress_lump_sum_blocked": "household EMIs are already high",
+    "rejected: reduced goal funding": "goal funding comes first",
+    "post_retirement_goal_unfunded": "goal funding comes first",
+    "insufficient_inputs": "loan details need verifying",
+}
+
+
+def _prepayment_schedule_text(payments):
+    """'₹2.0 L now; ₹1.5 L in Mar 2027; ₹1.0 L in Sep 2027 + 2 more', or 'Nil'."""
+    payments = [p for p in payments or [] if isinstance(p, dict) and _number(p.get("amount")) > 0]
+    if not payments:
+        return "Nil"
+    parts = [f"{_money(p.get('amount'))} now" if not _number(p.get("month"))
+             else f"{_money(p.get('amount'))} in {_month_year(p.get('date'))}" for p in payments[:3]]
+    text = "; ".join(parts)
+    if len(payments) > 3:
+        text += f" + {len(payments) - 3} more"
+    return text
+
+
 def _loans(fs, review_on):
     plans = (fs.get("optimal_loan_allocation") or {}).get("per_loan") or []
     rows = []
@@ -514,6 +539,7 @@ def _loans(fs, review_on):
         lump, extra = _number(plan.get("lump_sum_applied")), _number(plan.get("avg_monthly_extra_applied"))
         saved = _number(plan.get("interest_saved"))
         years_saved = (base_m - fast_m) / 12 if base_m and fast_m else 0
+        engine_plan = "strategy" in plan      # plan 0011 engine; older saved states have no strategy key
         row = {
             "name": kind.title(),
             "type": kind.title(),
@@ -523,13 +549,31 @@ def _loans(fs, review_on):
             "closing_year": str(close or DASH),
             "new_closing_year": str(new_close or close or DASH),
             "prepay_amount": _rupees(lump) if lump else "Nil",
-            "emi_topup": f"{_rupees(extra)} a month" if extra else "Nil",
+            "emi_topup": "Nil" if engine_plan else (f"{_rupees(extra)} a month" if extra else "Nil"),
             "interest_outstanding": _rupees(max(0.0, emi * base_m - outstanding)) if base_m else DASH,
             "interest_saved": _rupees(saved) if saved else "Nil",
             "years_saved": (f"{years_saved:.0f} years" if abs(years_saved - round(years_saved)) < 0.05
                             else f"{years_saved:.1f} years") if years_saved > 0 else "None",
         }
-        if saved and new_close and close and new_close < close:
+        if engine_plan:
+            payments = plan.get("prepayment_schedule") or []
+            schedule = _prepayment_schedule_text(payments)
+            row["prepayment_schedule"] = schedule
+            strategy = plan.get("strategy") or "no_extra_payment"
+            revised = _number(plan.get("revised_emi"))
+            if strategy != "no_extra_payment" and schedule != "Nil":
+                phrase = f"prepaying {schedule}"
+                if plan.get("treatment") == "reduce_emi":
+                    row["comment"] = (f"At {row['rate']}, {phrase} cuts the EMI from {row['emi']} to "
+                                      f"{_rupees(revised)} and saves {_money(saved)} of interest.")
+                else:
+                    row["comment"] = (f"At {row['rate']}, {phrase} closes the loan in {new_close or close or 'term'} "
+                                      f"instead of {close or 'term'}, saving {_money(saved)} of interest.")
+            else:
+                reason_text = _NO_PREPAY_REASONS.get(str(plan.get("reason") or ""), "no safe surplus after reserves")
+                row["comment"] = (f"No prepayment is recommended now ({reason_text}); the loan runs to "
+                                  f"{close or 'term'} on the current EMI and is reviewed monthly.")
+        elif saved and new_close and close and new_close < close:
             how = " and ".join(p for p in (f"prepaying {_money(lump)} now" if lump else "",
                                            f"adding about {_rupees(extra)} a month" if extra else "") if p)
             row["comment"] = (f"At {row['rate']}, {how or 'the planned prepayments'} closes the loan in "

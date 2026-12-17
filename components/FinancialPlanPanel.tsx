@@ -77,6 +77,41 @@ export type PlanSummary = {
     breakdown?: Record<string, number>;
     note?: string;
   } | null;
+  loan_prepayment_preview?: {
+    affordability?: {
+      emi_ratio?: number | null;
+      status?: string | null;
+      notes?: string[];
+    } | null;
+    recommended_strategy_by_loan?: {
+      type?: string | null;
+      priority_score?: number | null;
+      strategy?: string | null;
+      treatment?: string | null;
+      total_prepaid?: number | null;
+      interest_saved?: number | null;
+      economic_benefit?: number | null;
+      new_close_date?: string | null;
+      revised_emi?: number | null;
+      reason?: string | null;
+      rejected_strategy?: string | null;
+      payments?: {
+        date?: string | null;
+        amount?: number | null;
+        reason?: string | null;
+      }[];
+    }[];
+    liquidity_today?: {
+      eligible_assets?: number | null;
+      emergency_reserve_required?: number | null;
+      additional_reserve?: number | null;
+      near_term_reserve?: number | null;
+      safe_capacity?: number | null;
+    } | null;
+    missing_inputs?: string[];
+    advisor_approval_status?: string | null;
+    goal_safeguard_rejection?: Record<string, unknown> | null;
+  } | null;
   wealth_at_retirement_preview?: {
     retirement_year?: number | string | null;
     total_corpus?: number | null;
@@ -217,6 +252,20 @@ const STEPS = [
 function fmtInr(n: number | null | undefined): string {
   if (n == null || Number.isNaN(n)) return "—";
   return `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+}
+
+function fmtToken(v: string | null | undefined): string {
+  if (!v) return "—";
+  const text = v.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function prepaymentStatusClass(status: string | null | undefined): string {
+  if (status === "normal")
+    return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200";
+  if (status === "caution")
+    return "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200";
+  return "bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-200";
 }
 
 function fmtCorpusCaption(n: number | null | undefined): string {
@@ -1246,6 +1295,132 @@ export function FinancialPlanPanel({
                       {s.term_insurance_requirement.note}
                     </p>
                   ) : null}
+                </div>
+              ) : null}
+
+              {s.loan_prepayment_preview ? (
+                <div className="mb-7">
+                  <ReviewSectionTitle icon={Landmark}>Loan prepayment</ReviewSectionTitle>
+                  <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
+                    <span>
+                      Household EMI ratio:{" "}
+                      <strong className="text-slate-900 dark:text-slate-100">
+                        {s.loan_prepayment_preview.affordability?.emi_ratio != null
+                          ? `${(s.loan_prepayment_preview.affordability.emi_ratio * 100).toFixed(1)}%`
+                          : "—"}
+                      </strong>
+                    </span>
+                    <span
+                      className={cn(
+                        "rounded-full px-2.5 py-0.5 text-[0.72rem] font-semibold uppercase tracking-wide",
+                        prepaymentStatusClass(s.loan_prepayment_preview.affordability?.status),
+                      )}
+                    >
+                      {fmtToken(s.loan_prepayment_preview.affordability?.status)}
+                    </span>
+                  </div>
+                  <KvGrid
+                    items={[
+                      {
+                        label: "Eligible liquid assets",
+                        value: fmtInr(s.loan_prepayment_preview.liquidity_today?.eligible_assets),
+                      },
+                      {
+                        label: "Emergency reserve required",
+                        value: fmtInr(
+                          s.loan_prepayment_preview.liquidity_today?.emergency_reserve_required,
+                        ),
+                      },
+                      {
+                        label: "Reserve shortfall held back",
+                        value: fmtInr(s.loan_prepayment_preview.liquidity_today?.additional_reserve),
+                      },
+                      {
+                        label: "Near-term goal reserve",
+                        value: fmtInr(s.loan_prepayment_preview.liquidity_today?.near_term_reserve),
+                      },
+                      {
+                        label: "Safe capacity today",
+                        value: fmtInr(s.loan_prepayment_preview.liquidity_today?.safe_capacity),
+                      },
+                    ]}
+                  />
+                  {(s.loan_prepayment_preview.recommended_strategy_by_loan?.length ?? 0) > 0 ? (
+                    <div className="mt-3.5 overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
+                      <table className="w-full min-w-[760px] text-left text-sm">
+                        <thead className="bg-slate-100 text-[0.72rem] font-bold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          <tr>
+                            <th className="px-4 py-2.5">Loan</th>
+                            <th className="px-4 py-2.5 text-right">Score</th>
+                            <th className="px-4 py-2.5">Strategy</th>
+                            <th className="px-4 py-2.5 text-right">Prepaid</th>
+                            <th className="px-4 py-2.5 text-right">Interest saved</th>
+                            <th className="px-4 py-2.5">New close</th>
+                            <th className="px-4 py-2.5 text-right">Revised EMI</th>
+                            <th className="px-4 py-2.5">Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(s.loan_prepayment_preview.recommended_strategy_by_loan ?? []).map(
+                            (l, i) => (
+                              <tr
+                                key={`${l.type ?? "loan"}-${i}`}
+                                className="border-b border-slate-200 align-top dark:border-slate-700"
+                              >
+                                <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                                  {l.type ?? "—"}
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
+                                  {l.priority_score != null ? l.priority_score : "—"}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                                  {fmtToken(l.strategy)}
+                                  {l.treatment ? (
+                                    <span className="block text-[0.75rem] text-slate-500 dark:text-slate-400">
+                                      {fmtToken(l.treatment)}
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
+                                  {l.total_prepaid ? fmtInr(l.total_prepaid) : "Nil"}
+                                  {(l.payments?.length ?? 0) > 0 ? (
+                                    <span className="block text-[0.75rem] text-slate-500 dark:text-slate-400">
+                                      {l.payments?.length === 1
+                                        ? `on ${l.payments[0].date ?? "—"}`
+                                        : `first ${fmtInr(l.payments?.[0]?.amount)} on ${l.payments?.[0]?.date ?? "—"}`}
+                                    </span>
+                                  ) : null}
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
+                                  {l.interest_saved ? fmtInr(l.interest_saved) : "Nil"}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
+                                  {l.new_close_date ?? "—"}
+                                </td>
+                                <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
+                                  {fmtInr(l.revised_emi)}
+                                </td>
+                                <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400">
+                                  {fmtToken(l.reason)}
+                                </td>
+                              </tr>
+                            ),
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                  {s.loan_prepayment_preview.goal_safeguard_rejection ? (
+                    <p className="mt-2.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[0.82rem] leading-relaxed text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+                      Prepayment was not recommended because it would reduce goal funding.
+                    </p>
+                  ) : null}
+                  <p className="mt-2.5 text-[0.78rem] leading-relaxed text-slate-500 dark:text-slate-400">
+                    {(s.loan_prepayment_preview.missing_inputs?.length ?? 0) > 0
+                      ? `Inputs not captured (defaults used): ${(s.loan_prepayment_preview.missing_inputs ?? []).join("; ")}. `
+                      : ""}
+                    Pending advisor approval.
+                  </p>
                 </div>
               ) : null}
 
