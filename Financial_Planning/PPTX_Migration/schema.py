@@ -93,6 +93,7 @@ class LoanRow(_Row):
     interest_saved: str | None = None
     years_saved: str | None = None
     emi_topup: str | None = None
+    prepayment_schedule: str | None = None   # plan 0011: dated prepayments, e.g. '₹2.0 L now; ₹1.5 L in Mar 2027'
     comment: str | None = None
 
 

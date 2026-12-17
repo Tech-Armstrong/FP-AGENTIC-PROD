@@ -1123,61 +1123,12 @@ def check_for_kid(state: ClientState):
 
 def check_for_pre_payment(state: ClientState):
     """
-    Convergence-based loop controller for the plan_prepayments cycle.
+    Single-pass router for the prepayment step (plan 0011, B2).
 
-    Loops back to plan_prepayments while:
-    - EMI_allocation is True (at least one prepayment iteration has run), AND
-    - The change in total interest_saved between the last two iterations > ₹500, AND
-    - We have not exceeded 8 iterations (safety cap)
-
-    Stops and routes to choose_optimal_strategy once converged or cap reached.
+    Routes to plan_prepayments exactly once: when plan_goals has flagged that loans exist
+    (EMI_allocation) and the prepayment engine has not run yet. The engine searches the
+    schedules (immediate / deferred / recurring / hybrid) internally, so re-running it on its
+    own output would spend the same money twice. Every other case routes to
+    choose_optimal_strategy.
     """
-    CONVERGENCE_THRESHOLD = 500.0   # ₹500 change in total interest_saved = converged
-    MAX_ITERATIONS = 8
-
-    def _total_saved(alloc: dict) -> float:
-        return sum(
-            float(l.get('interest_saved', 0) or 0)
-            for l in alloc.get('per_loan', [])
-            if isinstance(l.get('interest_saved'), (int, float))
-        )
-
-    # EMI_allocation (no 'd') is set by plan_goals to signal prepayment is warranted.
-    # loan_prepayed_times counts how many plan_prepayments iterations have run.
-    n_prepay = len(state.get('liability_allocation', []))
-    prepay_ran = state.get('loan_prepayed_times', 0) > 0
-    emi_allocation_flag = state.get('EMI_allocation') == True  # set by plan_goals
-
-    if emi_allocation_flag and not prepay_ran:
-        # plan_goals says prepayment is warranted but we haven't run it yet
-        return True
-
-    # If no liquid pool was available, the only lever was the SIP step-up schedule,
-    # which is fully captured in iteration 1. Further iterations just oscillate
-    # as plan_goals reshuffles freed SIPs each time. Stop here.
-    if emi_allocation_flag and prepay_ran:
-        last_alloc = state.get('liability_allocation', [{}])[-1]
-        if last_alloc.get('allocated_lump_sum', 0.0) == 0.0 and \
-           last_alloc.get('assumptions', {}).get('liquid_pool_available', 0.0) == 0.0:
-            # No lump sum was used — SIP step-up was the only lever, already captured
-            return False  # stop loop, go to choose_optimal_strategy
-
-    if emi_allocation_flag and prepay_ran:
-        # liability_allocation[0] is baseline from freed_emi_by_year — skip it.
-        # Only real prepayment iterations (index 1+) are compared for convergence.
-        real_prepay_allocs = state.get('liability_allocation', [])[1:]
-        if len(real_prepay_allocs) < 2:
-            return False  # only 1 real iteration done — SIP step-up captured, stop
-
-        prev = real_prepay_allocs[-2]
-        curr = real_prepay_allocs[-1]
-        delta = abs(_total_saved(curr) - _total_saved(prev))
-
-        if delta >= CONVERGENCE_THRESHOLD and len(real_prepay_allocs) < MAX_ITERATIONS:
-            return True  # not yet converged — loop again
-
-        # Converged (or hit cap) — fall through to optimal selection
-
-    # Always route to choose_optimal_strategy so it can set optimal_goal_allocation
-    # in its returned dict (LangGraph ignores direct state mutations here).
-    return False
+    return bool(state.get('EMI_allocation')) and state.get('loan_prepayed_times', 0) == 0

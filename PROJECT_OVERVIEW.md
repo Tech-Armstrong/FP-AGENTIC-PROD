@@ -206,7 +206,7 @@ START
   → freed_emi_by_year
   → plan_goals
   → [conditional: check_for_pre_payment]
-        True  → plan_prepayments ──(loop back)──► plan_goals
+        True  → plan_prepayments ──(once)──► plan_goals   (goal funding recalculated after prepayment)
         False → choose_optimal_strategy
   → choose_optimal_strategy (when routed from plan_goals)
   → invest_monthly_surplus
@@ -222,7 +222,19 @@ START
 | `retirement_goal` | `check_for_kid` | `education_fees_calculation` | `goals_future_value` | Reads `state['client_data']['client_data']['if_any_kids']` |
 | `plan_goals` | `check_for_pre_payment` | `plan_prepayments` | `choose_optimal_strategy` | Map also lists `'END': END` but **`check_for_pre_payment` only returns `True` or `False`** — `END` branch is dead |
 
-**Prepayment loop:** `plan_prepayments` → `plan_goals` again. `check_for_pre_payment` (`basic_calculations_nodes.py`) loops while EMI prepayment flag set, interest-saved delta ≥ ₹500, and iteration count &lt; 8; special cases stop early when no liquid pool for lump-sum prepay.
+**Prepayment step (single pass, plan 0011):** `plan_prepayments` → `plan_goals` again, **once**. `check_for_pre_payment` (`basic_calculations_nodes.py`) returns `True` only when `EMI_allocation` is set and `loan_prepayed_times == 0`. The old ₹500 interest-saved convergence loop (up to 8 passes) is gone: the engine searches the schedules itself, so re-running it on its own output would spend the same money twice (spec §14). The second `plan_goals` run recalculates goal funding after the prepayments, and `choose_optimal_strategy` drops the prepayment schedule if goals got worse.
+
+#### Loan prepayment engine (`Financial_Planning/Loan_Prepayment/`)
+
+Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Capital_Loan_Prepayment_Engine_Final_Logic.docx` (repo root); plan `docs/plans/0011-loan-prepayment-engine.md`.
+
+- **Files:** `engine.py` (`run_prepayment_engine(inputs)` plus the building blocks: `amortise`, `household_affordability`, `priority_score`, `rate_vs_return`, `reserve_at`, `CashProjection`, `evaluate_loan`), `config.py` (every threshold as a named constant — EMI bands, 6-month reserve, ±1pp return bands, 25/50/75/100% candidates, 120-month window, recurring cadences, rounding, "similar benefit" tolerance).
+- **Inputs** (built by `plan_prepayments` from state): `liabilities`; `income` = salary + other income; `essential_expenses` = `monthly_expenses_excl_emis` + misc kids monthly; `existing_emergency_fund`; `ending_liquid_pool`, `ending_monthly_surplus`, `ending_freed_sip_schedule` and `goals` from the **first** `plan_goals` run (`goal_funding[-1]`), so goal-linked money is never reused; `liquid_assets`; `today`; `guard_reason` (post-retirement goal unfunded).
+- **What it does:** household EMI ratio and band (normal / caution / high stress / distressed) → 0–100 priority score per loan (`0.35C + 0.20E + 0.15K + 0.15T + 0.15S`, ranking only) → safe capacity = eligible cash − emergency-reserve shortfall − near-term goal gaps → loan rate vs comparable return (value-weighted FD / MF rate, else 8%) → candidate schedules (no extra payment, immediate, deferred, recurring, hybrid; "reduce tenure" and "reduce EMI") simulated month by month against a shared cash projection → picks the highest positive economic benefit (PV of interest avoided − PV of investment growth forgone), preferring liquidity when benefits are similar. **EMIs are deducted inside the engine only** (`ending_monthly_surplus − total EMIs`).
+- **Output keys:** `ranking`, `affordability`, `per_loan[]` (`priority`, `rate_vs_return`, `strategy`, `treatment`, `reason`, `schedule`, `outcome`, `liquidity`, `comparison`, `high_stress`), `freed_timeline`, `totals`, `liquidity_today`, `goals` (`before` / `after`, filled by `choose_optimal_strategy`), `goal_safeguard_rejection`, `review`, `audit` (`assumptions`, `data_sources`, `missing_inputs`, `limitations`, `advisor_approval_status`).
+- **Where it lands in state:** `loan_prepayment_engine` (new `ClientState` key) and `liability_allocation[i]['engine']` / `optimal_loan_allocation['engine']`. The legacy `per_loan` keys are kept (`loan_score` is now 0–100; `avg_monthly_extra_applied` is always 0) and `strategy`, `treatment`, `revised_emi`, `prepayment_schedule`, `future_prepayments_total`, `status`, `reason` are added. `optimization_score` (total economic benefit) and `selected_scenario_index` (0 = prepayment kept, −1 = baseline) are now `ClientState` keys.
+- **Optional liability keys** (not in Airtable yet; defaults are flagged in `audit.missing_inputs`): `prepayment_treatment` (`reduce_tenure` / `reduce_emi` / `either`), `min_prepayment_amount`, `max_prepayments_per_year`. `is_under_penalty_period` + `time_left_to_come_out_of_penalty_period(months)` set the earliest permitted payment month.
+- **Freed EMIs** go to `freed_timeline` → `plan_goals` (goals first); they no longer cascade into the next loan.
 
 ### 5.4 Determinism
 
@@ -252,8 +264,8 @@ START
 | `goal_prioritization` | `agentic_nodes.py` | LLM | Tools `calculate_priority_score`, `sort_goals_by_priority` → `PrioritizedGoals`; post-process `sip_required` @ 9% |
 | `freed_emi_by_year` | `basic_calculations_nodes.py` | Yes | Natural loan amortization timeline |
 | `plan_goals` | `allocations_nodes.py` | Yes | Greedy allocation: lumpsum, freed SIP, surplus SIP to sorted goals; can set `EMI_allocation` for prepay path. Each `goal_funding` snapshot (and so `optimal_goal_allocation`) also carries display-only `ssy_projection` from `project_ssy_accounts()`: every SSY account valued at maturity via `calculate_ssy_future_value`, its planned withdrawals, and the balance left at maturity. Nothing in the workflow reads it; the deck's SSY slide does. |
-| `plan_prepayments` | `allocations_nodes.py` | Yes | Loan prepayment optimizer |
-| `choose_optimal_strategy` | `allocations_nodes.py` | Yes | Picks best among allocation scenarios (surplus + interest saved) |
+| `plan_prepayments` | `allocations_nodes.py` | Yes | Thin adapter around the deterministic loan prepayment engine (`Financial_Planning/Loan_Prepayment`, §5.3). Runs once. Returns the legacy `liability_allocation` shape plus `engine`, and `loan_prepayment_engine` |
+| `choose_optimal_strategy` | `allocations_nodes.py` | Yes | Keeps the single prepayment scenario unless it harms goals (a goal newly postponed / unfunded, or total corpus gap up by more than ₹1,000; loan-closure goals ignored); otherwise returns the no-prepayment baseline and records `goal_safeguard_rejection` |
 | `invest_monthly_surplus` | `basic_calculations_nodes.py` | Yes | Leftover surplus → 30% debt / 40% hybrid / 30% equity |
 | `wealth_at_retirement` | `retirement_nodes.py` | Yes | Aggregates projected corpus at retirement (EPF/PPF/NPS, FD, real estate, leftover ESOP/RSU, SIP/lumpsum for retirement goal) |
 | `calculate_retirement_annuity` | `retirement_nodes.py` | Yes | Income-preservation annuity: ESOP → RSU → rental/other → FD → MF yield; table shows **only used** sources capped to amount used ("Total used"); `max_monthly_annuity` = uncapped capacity; skips when `desired_monthly_annuity` ≤ 0 |
@@ -401,6 +413,7 @@ Airtable record
 | `Nodes/child_education_nodes.py` | Education fees + funding |
 | `Nodes/goal_consolidation_nodes.py` | Goal FV, `add_goals` |
 | `Nodes/allocations_nodes.py` | `plan_goals`, `plan_prepayments`, `choose_optimal_strategy` |
+| `Loan_Prepayment/engine.py`, `Loan_Prepayment/config.py` | Deterministic loan prepayment engine + thresholds (plan 0011, §5.3) |
 | `Nodes/agentic_nodes.py` | LLM risk + prioritization |
 | `Agent/agent.py` | Inner ReAct agent for LLM nodes |
 | `Toools/custom_tools.py` | LangChain tools for prioritization / risk |
@@ -478,7 +491,7 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 | `GET` | `/rsu/market-data` | query `ticker` | legacy |
 | `POST` | `/rsu/market-data/refresh` | query `force`, `ticker` | legacy |
 
-**`summary` shape** (from `summarize_plan_state`): `client_name`, `monthly_surplus`, `risk_appetite`, `liquidity_ratio`, `liquidity_flag`, `flexibility`, `spending_behavior`, `ending_liquid_pool`, `ending_monthly_surplus`, `sorted_goals_preview`, `goal_allocation_preview` (with `funded_from_preview`; education rows include `destination` for Domestic/International badge in plan UI), `loans_exist`, `final_unused_monthly_surplus`, `retirement_goal_preview`, `wealth_at_retirement_preview`, `annuity_preview` (when `desired_monthly_annuity` > 0), `term_insurance_requirement`, `rsu_portfolio_preview`, …
+**`summary` shape** (from `summarize_plan_state`): `client_name`, `monthly_surplus`, `risk_appetite`, `liquidity_ratio`, `liquidity_flag`, `flexibility`, `spending_behavior`, `ending_liquid_pool`, `ending_monthly_surplus`, `sorted_goals_preview`, `goal_allocation_preview` (with `funded_from_preview`; education rows include `destination` for Domestic/International badge in plan UI), `loans_exist`, `loan_prepayment_preview` (affordability, per-loan recommended strategy with first 6 payments, today's liquidity, missing inputs, advisor approval status, goal-safeguard rejection; `null` without loans), `final_unused_monthly_surplus`, `retirement_goal_preview`, `wealth_at_retirement_preview`, `annuity_preview` (when `desired_monthly_annuity` > 0), `term_insurance_requirement`, `rsu_portfolio_preview`, …
 
 ---
 
@@ -604,7 +617,10 @@ Set repo-root `.env` from `.env.example` (`AIRTABLE_*`, `AZURE_OPENAI_*` for cha
 - **`education_fees_calculation` returns entire `state`** (in-place mutation) — unusual LangGraph pattern.
 - **`plan_goals` conditional maps `'END': END`** but router never returns `'END'`.
 - **`check_for_kid` / ages** — year-diff only, not month-accurate.
-- **`monthly_surplus` in `calculate_age`** omits EMI deductions (differs from dashboard display in `ClientsDashboard` which may show different surplus).
+- **`monthly_surplus` in `calculate_age`** omits EMI deductions (differs from dashboard display in `ClientsDashboard` which may show different surplus). The loan prepayment engine deducts EMIs locally; goal SIPs still use the EMI-free surplus (plan 0011, K3 — a global fix needs its own plan).
+- **Loan-closure goals overstate the need** — `add_goals` sizes a `loan_closure` goal at the full outstanding principal, not the projected balance at retirement. The prepayment engine leaves these goals out of its reserves and goal-impact check (plan 0011, K1).
+- **Prepayment engine inputs not captured in Airtable** — lender prepayment treatment, minimum prepayment, frequency limits, spouse income, overdue status and per-asset availability use flagged defaults (`audit.missing_inputs`).
+- **`invest_monthly_surplus` returns the whole state**, which re-appends the reducer lists (`goal_funding`, `liability_allocation`, …) in the final state; index `[0]` is still the baseline.
 - **Hardcoded defaults** — retirement life expectancy 85, inflation 6%, real return 4%, EPF 8.5% in mapper; education fee lookup fallbacks ₹10L/₹12L remain as backend safety net, but the UI requires the user to enter target corpus inline before Make plan.
 - **`AIRTABLE_BASE_ID` default** in `airtable_main.py` if env unset (`appE5VYaHMHmorADN`).
 - **`clarify_with_user` tool** uses blocking `input()` — unusable in server context if ever called.
@@ -655,7 +671,7 @@ Core allocations use deterministic code in `allocations_nodes.py` and `utility_f
 `workflow.invoke()` raises; FastAPI returns HTTP 500 with `Financial plan failed: ...`; partial state is not saved. User sees error in `FinancialPlanPanel`; no automatic retry or resume.
 
 **How is this different from a hardcoded calculator?**  
-It is largely a **fixed DAG of calculators** with two LLM classification/sorting steps and a prepayment loop. Not a free-form agent choosing formulas.
+It is largely a **fixed DAG of calculators** with two LLM classification/sorting steps and a single-pass deterministic prepayment engine. Not a free-form agent choosing formulas.
 
 **Why is the financial math trustworthy?**  
 Trust is limited to implemented formulas (documented in node docstrings) and input quality from Airtable mapping. No formal audit, property tests in CI, or separation of actuarial review. LLM steps introduce non-determinism in ordering/labels, not in FV recurrence inside `plan_goals` once goals are sorted.

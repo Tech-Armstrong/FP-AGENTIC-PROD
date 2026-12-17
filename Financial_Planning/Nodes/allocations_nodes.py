@@ -1070,106 +1070,57 @@ def plan_goals(state: ClientState):
     return {'goal_funding': [fund_allocation], 'EMI_allocation': EMI_allocation, 'at_optimal': False } 
 
 
-def _score_loan(loan: dict, client_data: dict, today: date) -> float:
-    """
-    Compute a dynamic priority score for a loan based on three weighted factors:
-
-    Loan Score = (Interest Rate Weight × 0.4) + (EMI Burden × 0.3) + (Tenure Risk × 0.3)
-
-    Interest Rate Weight:
-        >12%  → 8
-        9-12% → 5
-        <9%   → 2
-
-    EMI Burden (EMI / gross monthly income):
-        >50%  → 5
-        30-50%→ 7
-        <30%  → 3
-
-    Tenure Risk (months remaining vs months to retirement):
-        Loan outlasts retirement → 10
-        Otherwise → (months_remaining / months_to_retirement) × 10
-    """
-    client_info = client_data.get('client_data', {})
-    retirement_age = float(client_info.get('retirement_age', 60))
-    client_age = float(client_info.get('client_age', 35))
-    monthly_salary = float(client_data.get('financial_summary', {}).get('monthly_salary', 0) or
-                           client_info.get('monthly_salary', 0))
-    other_income = float(client_data.get('financial_summary', {}).get('other_income(rental/interest/other)', 0) or
-                         client_info.get('other_income(rental/interest/other)', 0))
-    gross_monthly_income = monthly_salary + other_income
-
-    P = float(loan.get('outstanding_balance', 0))
-    rate = float(loan.get('interest_rate', 0))
-    EMI = float(loan.get('emi_amount', 0))
-    r = rate / 12.0
-
-    # Interest Rate Weight
-    if rate > 0.12:
-        interest_weight = 8
-    elif rate >= 0.09:
-        interest_weight = 5
-    else:
-        interest_weight = 2
-
-    # EMI Burden
-    if gross_monthly_income > 0:
-        emi_ratio = EMI / gross_monthly_income
-    else:
-        emi_ratio = 0.0
-    if emi_ratio > 0.50:
-        emi_burden_score = 5
-    elif emi_ratio >= 0.30:
-        emi_burden_score = 7
-    else:
-        emi_burden_score = 3
-
-    # Tenure Risk
-    months_to_retirement = max((retirement_age - client_age) * 12, 1)
-    loan_months = remaining_tenure(P, r, EMI)
-    if loan_months == float('inf') or loan_months == 'inf':
-        tenure_risk_score = 10
-    elif loan_months > months_to_retirement:
-        tenure_risk_score = 10
-    else:
-        tenure_risk_score = round((float(loan_months) / months_to_retirement) * 10, 1)
-
-    return round((interest_weight * 0.4) + (emi_burden_score * 0.3) + (tenure_risk_score * 0.3), 2)
-
-
-from datetime import date
-import copy
 from pprint import pprint
+from Financial_Planning.Loan_Prepayment.engine import run_prepayment_engine, is_loan_closure_goal
+from Financial_Planning.Loan_Prepayment import config as prepayment_config
+
+
+def _empty_liability_result(state) -> dict:
+    return {
+        'per_loan': [], 'freed_timeline': {}, 'allocated_monthly_surplus': 0.0,
+        'allocated_lump_sum': 0.0, 'assumptions': {}, 'unused_monthly_surplus': state.get('monthly_surplus', 0.0)
+    }
+
+
+def _financial_summary_row(client_data: dict) -> dict:
+    fs = (client_data.get('investment_details') or {}).get('financial_summary') or {}
+    if isinstance(fs, list):
+        fs = fs[0] if fs else {}
+    return fs if isinstance(fs, dict) else {}
+
+
+def _fnum(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
 
 def plan_prepayments(state: ClientState):
     """
-    Enhanced loan prepayment planning with:
-    - Guard: skip if any post-retirement goal is still unfunded
-    - Hybrid strategy:
-        * Lump sum -> Snowball (smallest balance first)
-        * Monthly extra -> Avalanche (highest score first)
-        * BUT if a loan can be fully closed via lump sum, execute it first
-    - Sequential waterfall:
-        * shared monthly budget
-        * shared future step-ups (freed SIP / EMI) consumed only once
-    - No arbitrary % caps on monthly surplus or liquid pool — use what's available after goals
-    """
+    Loan prepayment planning: thin adapter around the deterministic prepayment engine
+    (Financial_Planning/Loan_Prepayment, plan 0011, Armstrong Capital final-logic spec).
 
+    - Builds the engine inputs from state (income, essential expenses, emergency fund, and the
+      liquid pool / monthly surplus / freed SIPs left AFTER the first plan_goals run, so money
+      assigned to goals is never reused for prepayment).
+    - Calls run_prepayment_engine (pure, no LLM). The engine compares no extra payment, immediate,
+      deferred, recurring and hybrid schedules and protects the emergency reserve, affordability
+      and near-term goals.
+    - Maps the result onto the existing `liability_allocation` shape (legacy keys kept) plus an
+      `engine` sub-dict, and returns `loan_prepayment_engine`.
+    - Goal safeguard (K2): if a post-retirement goal is unfunded the engine is still run for a
+      complete output, but every loan is `no_extra_payment` (reason post_retirement_goal_unfunded).
+
+    Runs exactly once per plan (see check_for_pre_payment).
+    """
     print("\n" + "=" * 120)
-    print("NODE: plan_prepayments")
+    print("NODE: plan_prepayments (deterministic prepayment engine)")
     print("=" * 120)
 
-    # ------------------------------------------------------------------
-    # IMPORTANT: deep copy to avoid mutating original state across runs
-    # ------------------------------------------------------------------
+    # deep copy to avoid mutating original state
     client_data = copy.deepcopy(state['client_data'])
     liabilities = copy.deepcopy(client_data.get('liabilities', []))
-
-    print("\n[DEBUG] Incoming liabilities:")
-    for i, L in enumerate(liabilities, 1):
-        print(f"  {i}. {L.get('type')} | Balance={L.get('outstanding_balance')} | "
-              f"Rate={L.get('interest_rate')} | EMI={L.get('emi_amount')} | "
-              f"Penalty={L.get('is_under_penalty_period', False)}")
 
     # Early return if no liabilities exist
     if not liabilities or len(liabilities) == 0:
@@ -1199,791 +1150,268 @@ def plan_prepayments(state: ClientState):
     client_age = int(client_info.get('client_age', 35))
     retirement_year = today.year + (retirement_age - client_age)
 
-    print(f"\n[DEBUG] Today: {today}")
-    print(f"[DEBUG] Client age: {client_age} | Retirement age: {retirement_age} | Retirement year: {retirement_year}")
-
     # ------------------------------------------------------------------
-    # Guard: skip prepayment if any post-retirement goal is unfunded
+    # Goal safeguard (K2): no prepayment if any post-retirement goal is unfunded
     # ------------------------------------------------------------------
     last_goal_funding = state['goal_funding'][-1]
     post_retirement_unfunded = [
         g for g in last_goal_funding.get('goals', [])
         if g.get('target_year', 0) > retirement_year
-        and g.get('goal_type', '') != 'loan_closure'
+        and not is_loan_closure_goal(g)
         and float(g.get('corpus_gap', 0) or g.get('corpus_needed', 0)) > 0
     ]
+    guard_reason = 'post_retirement_goal_unfunded' if post_retirement_unfunded else None
+    if guard_reason:
+        print(f"[INFO] Goal safeguard: {len(post_retirement_unfunded)} unfunded post-retirement goal(s) "
+              f"-> no additional payment will be recommended.")
 
-    if post_retirement_unfunded:
-        print(f"\n[DEBUG] Skipping prepayment: {len(post_retirement_unfunded)} unfunded post-retirement goal(s) exist.")
-        for g in post_retirement_unfunded:
-            print(f"  - {g.get('goal_name')} | Target Year={g.get('target_year')} | Gap={g.get('corpus_gap')}")
+    fs = _financial_summary_row(client_data)
+    ending_monthly_surplus = _fnum(last_goal_funding.get('ending_monthly_surplus', 0))
+    ending_liquid_pool = _fnum(last_goal_funding.get('ending_liquid_pool', 0))
+    inputs = {
+        'liabilities': liabilities,
+        'income': _fnum(fs.get('monthly_salary')) + _fnum(fs.get('other_income(rental/interest/other)')),
+        'essential_expenses': (_fnum(fs.get('monthly_expenses_excl_emis'))
+                               + _fnum(fs.get('miscellaneous_kids_education_expenses_monthly'))),
+        'existing_emergency_fund': _fnum(fs.get('emergency_fund_maintained')),
+        'ending_liquid_pool': ending_liquid_pool,
+        'ending_monthly_surplus': ending_monthly_surplus,
+        'ending_freed_sip_schedule': last_goal_funding.get('ending_freed_sip_schedule') or {},
+        'goals': last_goal_funding.get('goals', []),
+        'liquid_assets': state.get('liquid_assets', []) or [],
+        'today': today,
+        'guard_reason': guard_reason,
+    }
 
-        baseline_result = state['liability_allocation'][0] if state.get('liability_allocation') else {
-            'per_loan': [], 'freed_timeline': {}, 'allocated_monthly_surplus': 0.0,
-            'allocated_lump_sum': 0.0, 'assumptions': {}, 'unused_monthly_surplus': state.get('monthly_surplus', 0.0)
-        }
+    loan_prepayed_times = state.get('loan_prepayed_times', 0) + 1
 
-        final_output = {
+    try:
+        engine_out = run_prepayment_engine(inputs)
+    except Exception as e:  # never crash the plan: fall back to the no-prepayment baseline
+        print(f"[ERROR] Loan prepayment engine failed: {e!r}. Falling back to the baseline (no extra payment).")
+        baseline_result = copy.deepcopy(state['liability_allocation'][0]) if state.get('liability_allocation') \
+            else _empty_liability_result(state)
+        engine_out = {'error': str(e), 'recommended_strategy': 'no_extra_payment'}
+        baseline_result['engine'] = engine_out
+        return {
             'liability_allocation': [baseline_result],
             'freed_timeline': [baseline_result.get('freed_timeline', {})],
             'used_monthly_surplus': [0.0],
             'used_liquid_surplus': [0.0],
             'EMI_allocated': False,
-            'loan_prepayed_times': state.get('loan_prepayed_times', 0),
-            'unused_monthly_surplus': [state.get('monthly_surplus', 0.0)]
+            'loan_prepayed_times': loan_prepayed_times,
+            'unused_monthly_surplus': [state.get('monthly_surplus', 0.0)],
+            'loan_prepayment_engine': engine_out,
         }
 
-        print("\n[DEBUG] FINAL OUTPUT (Guard Exit):")
-        pprint(final_output, sort_dicts=False)
-        return final_output
-
     # ------------------------------------------------------------------
-    # Available budgets
-    # ------------------------------------------------------------------
-    monthly_surplus = float(last_goal_funding.get('ending_monthly_surplus', 0))
-    liquid_pool = float(last_goal_funding.get('ending_liquid_pool', 0))
-
-    freed_sip_schedule = {
-        int(yr): float(v)
-        for yr, v in last_goal_funding.get('ending_freed_sip_schedule', {}).items()
-    }
-
-    freed_emi_schedule = {
-        int(yr): float(v)
-        for yr, v in (state['freed_timeline'][0] if state.get('freed_timeline') else {}).items()
-    }
-
-    print("\n[DEBUG] Available budgets:")
-    print(f"  Monthly surplus available today : {monthly_surplus:,.2f}")
-    print(f"  Liquid pool available today     : {liquid_pool:,.2f}")
-    print(f"  Freed SIP schedule              : {freed_sip_schedule}")
-    print(f"  Freed EMI schedule              : {freed_emi_schedule}")
-
-    # ------------------------------------------------------------------
-    # Choose preferred step-up source (same as your prior flow)
-    # ------------------------------------------------------------------
-    _temp_eligible = [L for L in liabilities if not L.get("is_under_penalty_period", False)]
-    if _temp_eligible:
-        _scored = sorted(_temp_eligible, key=lambda L: _score_loan(L, client_data, today), reverse=True)
-        _top = _scored[0]
-        _P = float(_top['outstanding_balance'])
-        _r = float(_top['interest_rate']) / 12.0
-        _EMI = float(_top['emi_amount'])
-        _top_months = remaining_tenure(_P, _r, _EMI)
-        if _top_months == float('inf') or _top_months == 'inf':
-            _loan_close_year = today.year + 50
-        else:
-            _loan_close_year = _add_months(today, int(_top_months)).year
-    else:
-        _loan_close_year = today.year + 50
-
-    filtered_freed_sip = {yr: v for yr, v in freed_sip_schedule.items() if yr < _loan_close_year}
-
-    if filtered_freed_sip:
-        stepup_schedule = filtered_freed_sip
-        cascade_source = 'freed_sip_within_loan_tenure'
-    elif freed_emi_schedule:
-        stepup_schedule = {yr: v for yr, v in freed_emi_schedule.items() if yr < _loan_close_year}
-        cascade_source = 'freed_emi'
-    else:
-        stepup_schedule = {}
-        cascade_source = 'none'
-
-    current_extra_monthly = max(0.0, monthly_surplus)
-
-    print("\n[DEBUG] Step-up selection:")
-    print(f"  Top loan close year reference : {_loan_close_year}")
-    print(f"  Cascade source                : {cascade_source}")
-    print(f"  Step-up schedule used         : {stepup_schedule}")
-    print(f"  Current extra monthly budget  : {current_extra_monthly:,.2f}")
-
-    # ------------------------------------------------------------------
-    # Score and classify eligible loans
-    # ------------------------------------------------------------------
-    eligible_loans = [L for L in liabilities if not L.get("is_under_penalty_period", False)]
-    ineligible_loans = [L for L in liabilities if L.get("is_under_penalty_period", False)]
-
-    for L in eligible_loans:
-        L['_score'] = _score_loan(L, client_data, today)
-
-    print("\n[DEBUG] Loan scores:")
-    for L in eligible_loans:
-        print(f"  {L['type']}: Score={L['_score']}")
-
-    # Snowball order (lump sum): smallest outstanding_balance first
-    loans_snowball = sorted(eligible_loans, key=lambda x: float(x['outstanding_balance']))
-    # Avalanche order (monthly extra): highest loan score first
-    loans_avalanche = sorted(eligible_loans, key=lambda x: x['_score'], reverse=True)
-
-    print("\n[DEBUG] Snowball order (lump sum):")
-    for i, L in enumerate(loans_snowball, 1):
-        print(f"  {i}. {L['type']} | Balance={float(L['outstanding_balance']):,.2f}")
-
-    print("\n[DEBUG] Avalanche order (monthly extra):")
-    for i, L in enumerate(loans_avalanche, 1):
-        print(f"  {i}. {L['type']} | Score={L['_score']}")
-
-    # ------------------------------------------------------------------
-    # Step 1: Assign lump sums (Snowball — smallest balance first)
-    # ------------------------------------------------------------------
-    remaining_lump = liquid_pool
-    for L in loans_snowball:
-        P = float(L['outstanding_balance'])
-        assigned = min(remaining_lump, P)
-        L['_lump_assigned'] = assigned
-        remaining_lump -= assigned
-        if remaining_lump <= 0:
-            break
-
-    for L in eligible_loans:
-        if '_lump_assigned' not in L:
-            L['_lump_assigned'] = 0.0
-
-    print("\n[DEBUG] Lump sum allocation:")
-    for L in loans_snowball:
-        print(f"  {L['type']}: Lump Assigned={L.get('_lump_assigned', 0):,.2f}")
-    print(f"  Remaining lump after allocation: {remaining_lump:,.2f}")
-
-    # ------------------------------------------------------------------
-    # Step 2: Sequential waterfall simulation (shared wallet)
-    # ------------------------------------------------------------------
-    score_map = {id(L): L.get('_score', 0.0) for L in eligible_loans}
-    lump_map = {id(L): L.get('_lump_assigned', 0.0) for L in eligible_loans}
-
-    def _months_between(start_dt: date, end_dt: date) -> int:
-        """Return whole-month difference for dates produced by _add_months()."""
-        return max(0, (end_dt.year - start_dt.year) * 12 + (end_dt.month - start_dt.month))
-
-    def _merge_schedules(*schedules):
-        merged = {}
-        for sched in schedules:
-            for yr, amt in sched.items():
-                merged[yr] = merged.get(yr, 0.0) + float(amt)
-        return merged
-
-    def amortize_without_extra(P_start, r, EMI, months):
-        """
-        Roll a loan forward under regular EMI only.
-
-        Returns:
-        (
-            remaining_principal,
-            interest_paid,
-            months_elapsed,
-            closed_early
-        )
-        """
-        P = max(0.0, float(P_start))
-        total_interest_paid = 0.0
-        elapsed = 0
-
-        if P <= 0:
-            return 0.0, 0.0, 0, True
-
-        while P > 0 and elapsed < max(0, int(months)):
-            interest_this_month = P * r
-            principal_payment = EMI - interest_this_month
-            if principal_payment <= 0:
-                return P, total_interest_paid, elapsed, False
-
-            total_interest_paid += interest_this_month
-            P = max(0.0, P - principal_payment)
-            elapsed += 1
-
-        return P, total_interest_paid, elapsed, P <= 0
-
-    def simulate_prepayment_waterfall(P_start, r, EMI, lump, remaining_stepup, start_date, current_extra, loan_type="Unknown"):
-        """
-        Sequential loan simulation with shared monthly budget and shared step-up pool.
-
-        Returns:
-        (
-            total_months,
-            total_interest_paid,
-            avg_monthly_extra,
-            max_monthly_extra,
-            close_date,
-            freed_by_year_dict,
-            actually_used_stepup,
-            activated_stepup_years,
-            leftover_stepup
-        )
-        """
-        print("\n" + "-" * 100)
-        print(f"[SIMULATION START] {loan_type}")
-        print("-" * 100)
-        print(f"  Start Date            : {start_date}")
-        print(f"  Principal Start       : {P_start:,.2f}")
-        print(f"  Lump Sum Applied      : {lump:,.2f}")
-        print(f"  Principal After Lump  : {max(0.0, P_start - lump):,.2f}")
-        print(f"  EMI                   : {EMI:,.2f}")
-        print(f"  Monthly Rate          : {r:.6f}")
-        print(f"  Waterfall Budget Start: {current_extra:,.2f}")
-        print(f"  Remaining Stepups In  : {remaining_stepup}")
-
-        P = max(0.0, P_start)
-
-        # If fully closed by lump sum -> close immediately today
-        if P <= 0:
-            close_date = start_date
-            freed = {close_date.year: EMI}
-            print(f"  Loan closed immediately after lump sum.")
-            print(f"  Freed EMI             : {EMI:,.2f}")
-            return 0, 0.0, 0.0, 0.0, close_date, freed, 0.0, set(), remaining_stepup
-
-        sorted_stepups = sorted(remaining_stepup.items())
-        month = 0
-        total_interest_paid = 0.0
-        total_extra_paid = 0.0
-        max_monthly_extra = 0.0
-        current_date = start_date
-        activated_stepup_years = set()
-
-        # This budget persists for this loan's life only
-        active_extra_budget = current_extra
-
-        while P > 0 and month < 600:
-            current_year = current_date.year
-
-            # Activate only not-yet-consumed stepups
-            new_sorted = []
-            for yr, amt in sorted_stepups:
-                if yr <= current_year:
-                    active_extra_budget += amt
-                    activated_stepup_years.add(yr)
-                else:
-                    new_sorted.append((yr, amt))
-            sorted_stepups = new_sorted
-
-            cap = max_extra_payment(P, r, EMI)
-            E = min(active_extra_budget, cap)
-
-            interest_this_month = P * r
-            principal_payment = (EMI + E) - interest_this_month
-
-            if principal_payment <= 0:
-                print(f"  [BREAK] Principal payment <= 0 at month {month}")
-                break
-
-            total_interest_paid += interest_this_month
-            total_extra_paid += E
-            max_monthly_extra = max(max_monthly_extra, E)
-            P = max(0.0, P - principal_payment)
-            month += 1
-            current_date = _add_months(current_date, 1)
-
-        close_date = current_date
-        avg_monthly_extra = total_extra_paid / month if month > 0 else 0.0
-        freed = {close_date.year: EMI}   # only EMI is newly freed
-        actually_used_stepup = sum(amt for yr, amt in remaining_stepup.items() if yr in activated_stepup_years)
-        leftover_stepup = {yr: amt for yr, amt in sorted_stepups}
-
-        print(f"  Close Date            : {close_date}")
-        print(f"  Months Taken          : {month}")
-        print(f"  Total Interest Paid   : {total_interest_paid:,.2f}")
-        print(f"  Avg Monthly Extra     : {avg_monthly_extra:,.2f}")
-        print(f"  Stepup Years Used     : {sorted(list(activated_stepup_years))}")
-        print(f"  Stepup Amount Used    : {actually_used_stepup:,.2f}")
-        print(f"  Remaining Stepups Out : {leftover_stepup}")
-        print(f"  Freed EMI             : {EMI:,.2f}")
-        print("-" * 100)
-
-        return (
-            month,
-            total_interest_paid,
-            avg_monthly_extra,
-            max_monthly_extra,
-            close_date,
-            freed,
-            actually_used_stepup,
-            activated_stepup_years,
-            leftover_stepup
-        )
-
-    # ------------------------------------------------------------------
-    # Per-loan results
+    # Map engine output to the legacy per_loan shape (deck adapter, choose_optimal_strategy)
     # ------------------------------------------------------------------
     per_loan_results = []
-    freed_aggregate = {}
-    total_allocated_lump = 0.0
-    freed_sip_utilized_total = 0.0
-    all_activated_stepup_years = set()
-    used_monthly_surplus_actual = 0.0
-    background_emi_captured_ids = set()
-
-    # Shared waterfall state
-    shared_stepup_schedule = dict(stepup_schedule)
-    waterfall_budget = current_extra_monthly
-    waterfall_date = today
-
-    # ------------------------------------------------------------------
-    # FIXED HYBRID EXECUTION ORDER
-    #   1) Loans fully closable by lump sum -> first (Snowball priority)
-    #   2) Remaining eligible loans -> Avalanche
-    #   3) Ineligible loans -> last
-    # ------------------------------------------------------------------
-    fully_closable_loans = [
-        L for L in loans_snowball
-        if L.get('_lump_assigned', 0.0) >= float(L['outstanding_balance'])
-    ]
-
-    remaining_loans = [
-        L for L in loans_avalanche
-        if L not in fully_closable_loans
-    ]
-
-    all_loans = fully_closable_loans + remaining_loans + ineligible_loans
-
-    print("\n[DEBUG] FINAL EXECUTION ORDER (AFTER FIX):")
-    for i, L in enumerate(all_loans, 1):
-        print(f"  {i}. {L['type']} | "
-              f"Lump={L.get('_lump_assigned', 0):,.2f} | "
-              f"Balance={float(L['outstanding_balance']):,.2f} | "
-              f"Score={L.get('_score')}")
-
-    for idx, L in enumerate(all_loans):
-        print("\n" + "#" * 120)
-        print(f"[PROCESSING LOAN] {L['type']}")
-        print("#" * 120)
-
-        P = float(L['outstanding_balance'])
-        i_annual = float(L['interest_rate'])
-        EMI = float(L['emi_amount'])
-        r = i_annual / 12.0
-        is_eligible = not L.get('is_under_penalty_period', False)
-        penalty_months = L.get('time_left_to_come_out_of_penalty_period(months)', None)
-
-        print(f"  Balance              : {P:,.2f}")
-        print(f"  Annual Rate          : {i_annual:.4f}")
-        print(f"  EMI                  : {EMI:,.2f}")
-        print(f"  Eligible             : {is_eligible}")
-        print(f"  Waterfall Date In    : {waterfall_date}")
-        print(f"  Waterfall Budget In  : {waterfall_budget:,.2f}")
-        print(f"  Shared Stepups In    : {shared_stepup_schedule}")
-
-        base_months = remaining_tenure(P, r, EMI)
-
-        if base_months == float('inf') or base_months == 'inf':
-            print("  [WARNING] Loan is non-amortizing under current EMI.")
-            per_loan_results.append({
-                "type": L["type"],
-                "loan_score": score_map.get(id(L), 0.0) if is_eligible else None,
-                "baseline_months": None,
-                "baseline_close_date": None,
-                "accelerated_months": None,
-                "accelerated_close_date": None,
-                "interest_saved": None,
-                "monthly_extra_assigned": 0.0,
-                "monthly_extra_applied": 0.0,
-                "lump_sum_assigned": 0.0,
-                "lump_sum_applied": 0.0,
-                "freed_by_year": {},
-                "allocation_method_monthly": "avalanche_stepup" if is_eligible else "skipped_penalty",
-                "allocation_method_lump": "snowball" if is_eligible else "skipped_penalty",
-                "penalty_expires_in_months": penalty_months,
-                "note": "EMI <= monthly interest; loan is not amortizing at current EMI."
-            })
-            continue
-
-        base_close_dt = _add_months(today, int(base_months))
-        base_interest = total_interest(P, EMI, base_months)
-
-        print(f"  Baseline Months      : {base_months:.2f}")
-        print(f"  Baseline Close Date  : {base_close_dt}")
-        print(f"  Baseline Interest    : {base_interest:,.2f}")
-
-        LUMP = lump_map.get(id(L), 0.0) if is_eligible else 0.0
-        loan_score = score_map.get(id(L), 0.0) if is_eligible else None
-        principal_after_lump_today = max(0.0, P - LUMP)
-
-        if is_eligible:
-            incoming_stepup_schedule = dict(shared_stepup_schedule)
-            loan_starts_today = waterfall_date == today
-            months_until_priority = _months_between(today, waterfall_date)
-
-            carry_balance, carry_interest, carry_months, closed_before_priority = amortize_without_extra(
-                principal_after_lump_today, r, EMI, months_until_priority
-            )
-
-            print(f"  Months Until Priority : {months_until_priority}")
-            print(f"  Balance At Priority   : {carry_balance:,.2f}")
-            print(f"  Interest Before Extra : {carry_interest:,.2f}")
-
-            if closed_before_priority:
-                acc_months = carry_months
-                acc_interest = carry_interest
-                avg_extra = 0.0
-                max_extra = 0.0
-                acc_close_dt = _add_months(today, carry_months)
-                freed = _freed_by_year(acc_close_dt, EMI)
-                actually_used_stepup = 0.0
-                activated_yrs = set()
-                shared_stepup_schedule = incoming_stepup_schedule
-                if principal_after_lump_today <= 0 and months_until_priority == 0:
-                    print("  [INFO] Loan is fully closed immediately by lump sum.")
-                else:
-                    print("  [INFO] Loan closes naturally before it becomes the priority target.")
-            else:
-                background_emi_schedule = {}
-                background_candidates = []
-                for other in all_loans[idx + 1:]:
-                    if other.get('is_under_penalty_period', False):
-                        continue
-                    other_id = id(other)
-                    if other_id in background_emi_captured_ids:
-                        continue
-
-                    other_P = float(other['outstanding_balance'])
-                    other_r = float(other['interest_rate']) / 12.0
-                    other_EMI = float(other['emi_amount'])
-                    other_lump = lump_map.get(other_id, 0.0)
-                    other_principal_after_lump = max(0.0, other_P - other_lump)
-
-                    if other_principal_after_lump <= 0:
-                        other_close_dt = today
-                    else:
-                        other_natural_months = remaining_tenure(other_principal_after_lump, other_r, other_EMI)
-                        if other_natural_months == float('inf') or other_natural_months == 'inf':
-                            continue
-                        other_close_dt = _add_months(today, int(other_natural_months))
-
-                    if other_close_dt > waterfall_date:
-                        background_emi_schedule[other_close_dt.year] = background_emi_schedule.get(other_close_dt.year, 0.0) + other_EMI
-                        background_candidates.append((other_id, other_close_dt, other_EMI))
-
-                effective_stepup_schedule = _merge_schedules(shared_stepup_schedule, background_emi_schedule)
-
-                (
-                    acc_months_after_priority,
-                    acc_interest_after_priority,
-                    avg_extra,
-                    max_extra,
-                    acc_close_dt,
-                    freed,
-                    actually_used_stepup,
-                    activated_yrs,
-                    shared_stepup_schedule
-                ) = simulate_prepayment_waterfall(
-                    carry_balance, r, EMI, 0.0, effective_stepup_schedule, waterfall_date, waterfall_budget, loan_type=L["type"]
-                )
-                acc_months = months_until_priority + acc_months_after_priority
-                acc_interest = carry_interest + acc_interest_after_priority
-
-                for other_id, other_close_dt, _ in background_candidates:
-                    if other_close_dt <= acc_close_dt:
-                        background_emi_captured_ids.add(other_id)
-
-            saved_interest = base_interest - acc_interest
-
-            # Floor to 0 if no real acceleration
-            if acc_months >= int(base_months):
-                print("  [INFO] No real acceleration achieved. Reverting to baseline values.")
-                saved_interest = 0.0
-                avg_extra = 0.0
-                acc_months = int(base_months)
-                acc_close_dt = base_close_dt
-                freed = _freed_by_year(base_close_dt, EMI)
-                max_extra = 0.0
-                actually_used_stepup = 0.0
-                activated_yrs = set()
-                shared_stepup_schedule = incoming_stepup_schedule
-
-            old_budget = waterfall_budget
-
-            if principal_after_lump_today <= 0 and months_until_priority == 0:
-                waterfall_budget += EMI
-                waterfall_date = acc_close_dt
-                background_emi_captured_ids.add(id(L))
-            elif acc_months < int(base_months) and not closed_before_priority:
-                # Only accelerated closures should advance the shared waterfall.
-                waterfall_budget += EMI
-                waterfall_date = acc_close_dt
-            else:
-                print("  [INFO] Shared waterfall state unchanged because this loan was not accelerated.")
-
-            if loan_starts_today:
-                used_monthly_surplus_actual = max(
-                    used_monthly_surplus_actual,
-                    min(current_extra_monthly, max_extra)
-                )
-
-            print(f"  Waterfall Budget Out : {old_budget:,.2f} -> {waterfall_budget:,.2f}")
-            print(f"  Waterfall Date Out   : {waterfall_date}")
-            print(f"  Freed SIP Used       : {actually_used_stepup:,.2f}")
-
-            all_activated_stepup_years.update(activated_yrs)
-            freed_sip_for_loan = actually_used_stepup
-
-        else:
-            # Ineligible (penalty) — show baseline only
-            acc_months = int(base_months)
-            acc_interest = base_interest
-            saved_interest = 0.0
-            avg_extra = 0.0
-            freed_sip_for_loan = 0.0
-            acc_close_dt = base_close_dt
-            freed = _freed_by_year(base_close_dt, EMI)
-
-            print("  [INFO] Loan skipped due to penalty period.")
-
-        total_allocated_lump += LUMP
-        freed_sip_utilized_total += freed_sip_for_loan
-
-        for yr, amt in freed.items():
-            freed_aggregate[yr] = freed_aggregate.get(yr, 0.0) + amt
-
-        print(f"  Accelerated Months   : {acc_months}")
-        print(f"  Accelerated Close Dt : {acc_close_dt}")
-        print(f"  Accelerated Interest : {acc_interest:,.2f}")
-        print(f"  Interest Saved       : {saved_interest:,.2f}")
-        print(f"  Avg Monthly Extra    : {avg_extra:,.2f}")
-        print(f"  Lump Applied         : {LUMP:,.2f}")
-        print(f"  Freed By Year        : {freed}")
-
+    for p in engine_out['per_loan']:
+        outcome = p['outcome']
+        payments = [e for e in p['schedule'] if (e.get('amount') or 0) > 0]
+        strategy = p['strategy']
         per_loan_results.append({
-            "type": L["type"],
-            "loan_score": loan_score,
-            "baseline_months": _safe(base_months),
-            "baseline_close_date": base_close_dt.isoformat(),
-            "accelerated_months": _safe(acc_months),
-            "accelerated_close_date": acc_close_dt.isoformat(),
-            "interest_saved": float(saved_interest),
-            "avg_monthly_extra_applied": float(avg_extra),
-            "lump_sum_applied": float(LUMP),
-            "freed_by_year": {k: float(v) for k, v in freed.items()},
-            "freed_sip_utilized": float(freed_sip_for_loan),
-            "allocation_method_monthly": "avalanche_stepup" if is_eligible else "skipped_penalty",
-            "allocation_method_lump": "snowball" if is_eligible else "skipped_penalty",
-            "penalty_expires_in_months": penalty_months,
+            "type": p['type'],
+            "loan_score": (p.get('priority') or {}).get('score'),          # 0-100 (spec section 4)
+            "baseline_months": outcome['baseline_months'],
+            "baseline_close_date": outcome['baseline_close_date'],
+            "accelerated_months": outcome['new_months'],
+            "accelerated_close_date": outcome['new_close_date'],
+            "interest_saved": float(outcome['interest_saved'] or 0.0),
+            "avg_monthly_extra_applied": 0.0,                               # discrete payments, no EMI top-up (B8)
+            "lump_sum_applied": float(sum(e['amount'] for e in payments if e['month'] == 0)),
+            "freed_by_year": {k: float(v) for k, v in (p.get('freed_by_year') or {}).items()},
+            "freed_sip_utilized": 0.0,
+            "allocation_method_monthly": strategy,
+            "allocation_method_lump": strategy,
+            "penalty_expires_in_months": p.get('penalty_expires_in_months'),
+            # new keys (plan 0011)
+            "strategy": strategy,
+            "treatment": p['treatment'],
+            "revised_emi": outcome['revised_emi'],
+            "prepayment_schedule": [{"date": e['date'], "month": e['month'], "amount": float(e['amount']),
+                                     "reason": e['reason']} for e in payments],
+            "future_prepayments_total": float(sum(e['amount'] for e in payments if e['month'] > 0)),
+            "status": p['status'],
+            "reason": p['reason'],
         })
 
-    loan_prepayed_times = state['loan_prepayed_times'] + 1
-    unused_monthly_surplus = max(0.0, current_extra_monthly - used_monthly_surplus_actual)
+    totals = engine_out['totals']
+    allocated_monthly = float(totals['allocated_monthly_surplus'])
+    allocated_lump = float(totals['allocated_lump_sum'])
+    unused_monthly_surplus = max(0.0, ending_monthly_surplus - allocated_monthly)
 
     result = {
         "per_loan": per_loan_results,
-        "freed_timeline": {k: float(v) for k, v in sorted(freed_aggregate.items())},
-        "allocated_monthly_surplus": float(used_monthly_surplus_actual),
-        "allocated_lump_sum": float(total_allocated_lump),
-        "freed_sip_utilized_total": float(freed_sip_utilized_total),
-        "cascade_schedule": {
-            str(yr): stepup_schedule[yr]
-            for yr in sorted(all_activated_stepup_years)
-            if yr in stepup_schedule
-        },
+        "freed_timeline": dict(engine_out['freed_timeline']),
+        "allocated_monthly_surplus": allocated_monthly,
+        "allocated_lump_sum": allocated_lump,
+        "freed_sip_utilized_total": 0.0,
+        "cascade_schedule": {},
         "assumptions": {
             "today": today.isoformat(),
-            "monthly_budget_today": float(current_extra_monthly),
-            "liquid_pool_available": float(liquid_pool),
-            "stepup_source": cascade_source,
-            "stepup_schedule": {str(k): v for k, v in sorted(stepup_schedule.items())},
-            "monthly_strategy": "avalanche_stepup_by_loan_score",
-            "lump_strategy": "snowball_by_balance",
-            "simulation": "sequential_waterfall_realistic",
+            "monthly_budget_today": allocated_monthly,
+            "liquid_pool_available": ending_liquid_pool,
+            "simulation": "loan_prepayment_engine_v1",
+            "spec": "Armstrong_Capital_Loan_Prepayment_Engine_Final_Logic",
         },
-        "unused_monthly_surplus": float(unused_monthly_surplus)
+        "unused_monthly_surplus": float(unused_monthly_surplus),
+        "engine": engine_out,
     }
 
-    print("\n" + "=" * 120)
-    print("FINAL SUMMARY")
-    print("=" * 120)
-    print(f"Allocated Monthly Surplus : {result['allocated_monthly_surplus']:,.2f}")
-    print(f"Allocated Lump Sum        : {result['allocated_lump_sum']:,.2f}")
-    print(f"Freed SIP Utilized Total  : {result['freed_sip_utilized_total']:,.2f}")
-    print(f"Unused Monthly Surplus    : {result['unused_monthly_surplus']:,.2f}")
-    print(f"Freed Timeline            : {result['freed_timeline']}")
-    print(f"Cascade Schedule          : {result['cascade_schedule']}")
-
-    print("\nPER LOAN SUMMARY:")
-    for loan in result['per_loan']:
-        print(f"  - {loan['type']}: "
-              f"Baseline={loan['baseline_months']} months | "
-              f"Accelerated={loan['accelerated_months']} months | "
-              f"Interest Saved={loan['interest_saved']:.2f} | "
-              f"Lump Applied={loan['lump_sum_applied']:.2f} | "
-              f"Avg Extra={loan['avg_monthly_extra_applied']:.2f}")
-
-    final_output = {
-        'liability_allocation': [result],
-        'freed_timeline': [result['freed_timeline']],
-        'used_monthly_surplus': [float(used_monthly_surplus_actual)],
-        'used_liquid_surplus': [float(total_allocated_lump)],
-        'EMI_allocated': True,
-        'loan_prepayed_times': loan_prepayed_times,
-        'unused_monthly_surplus': [result['unused_monthly_surplus']]
-    }
-
-    print("\n" + "=" * 120)
-    print("FINAL OUTPUT OF plan_prepayments")
-    print("=" * 120)
-    pprint(final_output, sort_dicts=False)
+    print(f"Affordability            : {engine_out['affordability'].get('status')} "
+          f"(EMI ratio {engine_out['affordability'].get('emi_ratio')})")
+    print(f"Allocated lump sum       : {allocated_lump:,.2f}")
+    print(f"Allocated monthly surplus: {allocated_monthly:,.2f}")
+    print(f"Freed timeline           : {result['freed_timeline']}")
+    for loan in per_loan_results:
+        print(f"  - {loan['type']}: score={loan['loan_score']} | strategy={loan['strategy']} "
+              f"({loan['treatment']}) | reason={loan['reason']} | payments={len(loan['prepayment_schedule'])} | "
+              f"months {loan['baseline_months']} -> {loan['accelerated_months']} | "
+              f"interest saved={loan['interest_saved']:.2f}")
     print("=" * 120 + "\n")
 
-    return final_output
+    return {
+        'liability_allocation': [result],
+        'freed_timeline': [result['freed_timeline']],
+        'used_monthly_surplus': [allocated_monthly],
+        'used_liquid_surplus': [allocated_lump],
+        'EMI_allocated': True,
+        'loan_prepayed_times': loan_prepayed_times,
+        'unused_monthly_surplus': [result['unused_monthly_surplus']],
+        'loan_prepayment_engine': engine_out,
+    }
+
+
+def _goal_shortfalls(goal_scenario: dict) -> list:
+    """[{goal_name, target_year, corpus_gap}] for goals with a gap; loan-closure goals excluded (K1)."""
+    rows = []
+    for g in (goal_scenario or {}).get('goals', []) or []:
+        if is_loan_closure_goal(g):
+            continue
+        gap = _fnum(g.get('corpus_gap'))
+        if gap > 0:
+            rows.append({'goal_name': g.get('goal_name'), 'target_year': g.get('target_year'), 'corpus_gap': gap})
+    return rows
+
+
+def _goals_short(goal_scenario: dict) -> dict:
+    """{(goal_name, target_year): goal_name} for goals marked postponed / unfunded."""
+    out = {}
+    for g in (goal_scenario or {}).get('goals', []) or []:
+        if is_loan_closure_goal(g):
+            continue
+        for allocation in g.get('filter') or []:
+            if isinstance(allocation, dict) and allocation.get('type') in ('postponed', 'unfunded'):
+                out[(g.get('goal_name'), g.get('target_year'))] = g.get('goal_name')
+                break
+    return out
+
 
 def choose_optimal_strategy(state):
     """
-    Choose optimal strategy based on goal funding and liability allocation data.
-    
-    Args:
-        state: Dictionary containing 'goal_funding', 'liability_allocation', and 'monthly_surplus'
-    
-    Returns:
-        Dictionary with optimal allocations and surplus information
+    Decide between the single prepayment scenario and the no-prepayment baseline (plan 0011, B7).
+
+    goal_funding[0] / liability_allocation[0] are the baseline (no prepayment).
+    goal_funding[-1] / liability_allocation[-1] are the plan after the prepayment engine ran and
+    plan_goals recalculated goal funding.
+
+    The prepayment scenario is rejected, and the baseline returned, when it harms goals
+    (spec sections 1 and 11), ignoring loan-closure goals:
+      (a) a goal is postponed / unfunded in the scenario but not in the baseline, or
+      (b) the total corpus gap grows by more than GOAL_GAP_TOLERANCE.
+
+    Returns optimal_goal_allocation, optimal_loan_allocation, final_unused_monthly_surplus,
+    at_optimal, optimization_score (total economic benefit), selected_scenario_index
+    (0 = prepayment scenario, -1 = baseline) and the updated loan_prepayment_engine.
     """
-    
-    # print("Node: choose_optimal_strategy \n")
-    
-    # Get monthly surplus from state
     print("--------------------------"*6)
     print("\n")
     print("Node: choose_optimal_strategy \n")
     print("Choosing an optimal strategy... \n")
-    monthly_surplus = state.get('monthly_surplus', 0)
-    
-    # print(f"state['goal_funding']: {state['goal_funding']} \n")
-    # print(f"state['liability_allocation']: {state['liability_allocation']} \n")
-    
-    # liability_allocation[0] is the baseline from freed_emi_by_year (no prepayment).
-    # Real prepayment strategies start at index 1 onward.
-    # goal_funding[0] is the first plan_goals run (before prepayment loop).
-    # goal_funding[1], [2]... are post-prepayment reruns paired with liability_allocation[1], [2]...
-    # We pair them as: (goal_funding[i+1], liability_allocation[i+1]) for i >= 0.
-    prepay_loans = state['liability_allocation'][1:]   # skip baseline
-    prepay_goals = state['goal_funding'][1:]           # skip pre-prepayment goal run
 
-    # If no prepayment strategies ran, fall back to baseline
-    if not prepay_loans or not prepay_goals:
-        prepay_loans = state['liability_allocation']
-        prepay_goals = state['goal_funding']
+    goal_funding = state['goal_funding']
+    liability_allocation = state.get('liability_allocation') or []
+    baseline_goals = goal_funding[0]
+    baseline_loans = liability_allocation[0] if liability_allocation else _empty_liability_result(state)
 
-    # Find the first index where goals have postponed or unfunded allocations
-    index_value = len(prepay_goals)  # Default to all scenarios
-    for index, goals in enumerate(prepay_goals):
-        has_unfunded = False
-        for goal in goals['goals']:
-            for allocation in goal['filter']:
-                try:
-                    if allocation['type'] in ['postponed', 'unfunded']:
-                        index_value = index
-                        has_unfunded = True
-                        break
-                except:
-                    continue
-            if has_unfunded:
-                break
-        if has_unfunded:
-            break
-
-    # Get feasible scenarios (all scenarios up to the first unfunded one)
-    feasible_goals = prepay_goals[:index_value]
-    feasible_loans = prepay_loans[:index_value]
-    
-    # Handle case where no feasible scenarios exist
-    if not feasible_goals or not feasible_loans:
-        # Use the best available: last real prepayment strategy if it exists, else baseline
-        if len(prepay_loans) > 0:
-            optimal_loan_alloc = prepay_loans[-1]
-            optimal_goal_alloc = prepay_goals[-1] if prepay_goals else state['goal_funding'][0]
-        elif len(state['liability_allocation']) > 0:
-            optimal_loan_alloc = state['liability_allocation'][-1]
-            optimal_goal_alloc = state['goal_funding'][0]
-        else:
-            optimal_loan_alloc = {
-                'per_loan': [],
-                'freed_timeline': {},
-                'allocated_monthly_surplus': 0.0,
-                'allocated_lump_sum': 0.0,
-                'assumptions': {},
-                'unused_monthly_surplus': state.get('monthly_surplus', 0.0)
-            }
-            optimal_goal_alloc = state['goal_funding'][0]
-
+    # No prepayment scenario ran (no loans): the baseline is the plan
+    if len(goal_funding) < 2 or len(liability_allocation) < 2:
+        optimal_goal_alloc = goal_funding[-1]
         return {
             'optimal_goal_allocation': optimal_goal_alloc,
-            'optimal_loan_allocation': optimal_loan_alloc,
+            'optimal_loan_allocation': baseline_loans,
             'final_unused_monthly_surplus': optimal_goal_alloc['ending_monthly_surplus'],
-            'at_optimal': True
+            'at_optimal': True,
         }
-    
-    # Ensure we have matching number of goal and loan scenarios
-    min_scenarios = min(len(feasible_goals), len(feasible_loans))
-    feasible_goals = feasible_goals[:min_scenarios]
-    feasible_loans = feasible_loans[:min_scenarios]
-    
-    # Combine feasible goals and loans
-    feasible_goals_loans = list(zip(feasible_goals, feasible_loans))
-    
-    # Calculate optimization score for each scenario using 3 signals:
-    # 1. Total interest saved across all loans (normalised) — weight 0.5
-    # 2. Earliest high-scored loan close date (normalised months saved) — weight 0.3
-    # 3. Liquid pool preserved (normalised) — weight 0.2
-    initial_liquid_pool = state.get('liquid_pool', 1.0) or 1.0
 
-    # Find the max baseline months across all loans for normalisation
-    all_baseline_months = []
-    for _, loan_scenario in feasible_goals_loans:
-        for loan in loan_scenario.get('per_loan', []):
-            bm = loan.get('baseline_months')
-            if bm and isinstance(bm, (int, float)):
-                all_baseline_months.append(float(bm))
-    max_baseline_months = max(all_baseline_months) if all_baseline_months else 1.0
+    scenario_goals = goal_funding[-1]
+    scenario_loans = liability_allocation[-1]
+    engine = copy.deepcopy(scenario_loans.get('engine') or state.get('loan_prepayment_engine') or {})
 
-    scenario_scores = []
-    for i, (goal_scenario, loan_scenario) in enumerate(feasible_goals_loans):
-        try:
-            # Signal 1: Total interest saved (floored to 0, normalised by monthly_surplus * 12)
-            total_interest_saved = sum(
-                max(0.0, loan.get('interest_saved') or 0.0)
-                for loan in loan_scenario.get('per_loan', [])
-            )
-            annual_surplus = monthly_surplus * 12 if monthly_surplus > 0 else 1.0
-            interest_score = total_interest_saved / annual_surplus
+    before = _goal_shortfalls(baseline_goals)
+    after = _goal_shortfalls(scenario_goals)
+    gap_before = sum(r['corpus_gap'] for r in before)
+    gap_after = sum(r['corpus_gap'] for r in after)
+    gap_increase = gap_after - gap_before
 
-            # Signal 2: Months saved on highest-scored loan (earlier close = better)
-            per_loans = loan_scenario.get('per_loan', [])
-            eligible_per_loans = [l for l in per_loans if l.get('loan_score') is not None]
-            if eligible_per_loans:
-                top_loan = max(eligible_per_loans, key=lambda l: l.get('loan_score') or 0)
-                bm = float(top_loan.get('baseline_months') or 0)
-                am = float(top_loan.get('accelerated_months') or bm)
-                months_saved = max(0.0, bm - am)
-            else:
-                months_saved = 0.0
-            acceleration_score = months_saved / max_baseline_months
+    short_before = _goals_short(baseline_goals)
+    short_after = _goals_short(scenario_goals)
+    baseline_names_short = set(short_before.values())
+    baseline_keys = {(g.get('goal_name'), g.get('target_year')) for g in baseline_goals.get('goals', []) or []}
+    goals_newly_short = []
+    for key, name in short_after.items():
+        if key in short_before:
+            continue
+        if key not in baseline_keys and name in baseline_names_short:
+            continue      # same goal, already short in the baseline under a different target year
+        goals_newly_short.append({'goal_name': name, 'target_year': key[1]})
 
-            # Signal 3: Liquid pool preserved after prepayment (lower lump used = more preserved)
-            lump_used = loan_scenario.get('allocated_lump_sum', 0.0)
-            preserved_ratio = max(0.0, 1.0 - (lump_used / initial_liquid_pool))
+    prepaid_any = any((l.get('strategy') or 'no_extra_payment') != 'no_extra_payment'
+                      for l in scenario_loans.get('per_loan', []))
+    harmed = prepaid_any and (bool(goals_newly_short) or gap_increase > prepayment_config.GOAL_GAP_TOLERANCE)
 
-            # Combined score
-            combined_score = (interest_score * 0.5) + (acceleration_score * 0.3) + (preserved_ratio * 0.2)
+    engine['goals'] = {'before': before, 'after': after}
 
-            scenario_scores.append((i, combined_score, goal_scenario, loan_scenario))
+    if harmed:
+        print(f"[INFO] Prepayment scenario rejected: goals newly short={goals_newly_short}, "
+              f"gap increase={gap_increase:,.0f}. Returning the no-prepayment baseline.")
+        rejected_by_loan = {str(l.get('type')): l.get('strategy') for l in scenario_loans.get('per_loan', [])}
+        engine['recommended_strategy'] = 'no_extra_payment'
+        engine['goal_safeguard_rejection'] = {
+            'rejected_strategy_by_loan': rejected_by_loan,
+            'goals_newly_short': goals_newly_short,
+            'gap_increase': gap_increase,
+        }
+        engine['goals'] = {'before': before, 'after': before, 'after_rejected_schedule': after}
+        optimal_loan = copy.deepcopy(baseline_loans)
+        for entry in optimal_loan.get('per_loan', []):
+            entry['strategy'] = 'no_extra_payment'
+            entry['treatment'] = None
+            entry['reason'] = 'rejected: reduced goal funding'
+            entry['prepayment_schedule'] = []
+            entry['future_prepayments_total'] = 0.0
+        optimal_loan['engine'] = engine
+        optimal_goal = baseline_goals
+        optimal_score = 0.0
+        optimal_index = -1
+    else:
+        engine.setdefault('goal_safeguard_rejection', None)
+        optimal_loan = {**scenario_loans, 'engine': engine}
+        optimal_goal = scenario_goals
+        optimal_score = _fnum((engine.get('totals') or {}).get('total_economic_benefit'))
+        optimal_index = 0
 
-        except (KeyError, ZeroDivisionError, TypeError):
-            scenario_scores.append((i, -1, goal_scenario, loan_scenario))
-    
-    # Sort by combined score (highest is best)
-    sorted_scenarios = sorted(scenario_scores, key=lambda x: x[1])
-    
-    # Get the optimal scenario (highest score)
-    optimal_index, optimal_score, optimal_goal, optimal_loan = sorted_scenarios[-1]
-    
-    # Get unused monthly surplus from optimal scenario
-    unused_monthly_surplus = optimal_goal['ending_monthly_surplus']
-    
-    # print(f"Selected scenario {optimal_index} with score {optimal_score}")
-    # print(f"Unused monthly surplus: {unused_monthly_surplus}")
-    
-    print(f"Optimal Goal Strategy: {optimal_goal} \n")
-    print(f"Optimal Loan Pre-payment: {optimal_loan}\n")
+    print(f"Selected scenario index: {optimal_index} (0 = prepayment scenario, -1 = baseline)")
     print("--------------------------"*6)
     return {
         'optimal_goal_allocation': optimal_goal,
         'optimal_loan_allocation': optimal_loan,
-        'final_unused_monthly_surplus': unused_monthly_surplus,
+        'final_unused_monthly_surplus': optimal_goal['ending_monthly_surplus'],
         'at_optimal': True,
         'optimization_score': optimal_score,
-        'selected_scenario_index': optimal_index
+        'selected_scenario_index': optimal_index,
+        'loan_prepayment_engine': engine,
     }

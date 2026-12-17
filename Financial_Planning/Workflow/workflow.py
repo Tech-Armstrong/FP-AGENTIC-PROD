@@ -22,10 +22,10 @@ What this file contains and processes:
 - risk_appetite_assessment: LLM-powered analysis of client's risk tolerance
 - goal_prioritization: LLM-assisted goal ranking by importance and urgency
 - education_fees_calculation: Estimates education costs based on stream and destination
-- plan_prepayments: Strategizes loan prepayment allocation
+- plan_prepayments: Deterministic prepayment engine — see Financial_Planning/Loan_Prepayment (runs once; plan 0011)
 - freed_emi_by_year: Tracks EMI amounts freed when loans close naturally
 - invest_monthly_surplus: Allocates leftover surplus into debt/hybrid/equity funds
-- choose_optimal_strategy: Selects best allocation strategy across multiple scenarios
+- choose_optimal_strategy: Keeps the prepayment scenario unless it reduces goal funding; otherwise falls back to the no-prepayment baseline
 - add_goals: Consolidates all goals (retirement, education, financial) into unified list
 - workflow: Compiled graph ready for execution
 - final_state: Executed workflow result with complete financial plan
