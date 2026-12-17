@@ -29,6 +29,8 @@ class PptV2Request(BaseModel):
     # "pptx" (default) or "pdf". PDF export needs PowerPoint on the server.
     format: str = "pptx"
     advisor: Advisor | None = None
+    # "template" or "llm" (plan 0008). Omitted: DECK_COMMENTARY_MODE decides.
+    commentary: str | None = None
 
 
 @router.post("/financial-plan/ppt-v2")
@@ -41,7 +43,8 @@ def generate_ppt_v2(req: PptV2Request) -> Response:
         raise HTTPException(status_code=400, detail="format must be 'pptx' or 'pdf'")
     try:
         deck = build_deck(req.workflow_state, pdf=fmt == "pdf",
-                          advisor=req.advisor.model_dump() if req.advisor else None)
+                          advisor=req.advisor.model_dump() if req.advisor else None,
+                          commentary=req.commentary)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except DeckError as exc:
@@ -53,8 +56,13 @@ def generate_ppt_v2(req: PptV2Request) -> Response:
         content, media, ext = deck.pdf, "application/pdf", "pdf"
     else:
         content, media, ext = deck.pptx, PPTX_MEDIA_TYPE, "pptx"
+    c = deck.commentary
     return Response(
         content=content,
         media_type=media,
-        headers={"Content-Disposition": f'attachment; filename="{deck.name}_goal_based_plan.{ext}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{deck.name}_goal_based_plan.{ext}"',
+            "X-Deck-Commentary": f"{c.get('mode', 'template')}; llm={len(c.get('llm', []))}; "
+                                 f"fallback={len(c.get('fallback', {}))}",
+        },
     )
