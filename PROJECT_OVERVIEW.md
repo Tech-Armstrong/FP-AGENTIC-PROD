@@ -40,9 +40,11 @@ The chat agent **cannot** invoke the planning workflow (no tool, no subgraph, no
 | Package | `agent/requirements.txt` |
 |---------|--------------------------|
 | fastapi, uvicorn | `>=0.115.0`, `>=0.32.0` |
-| copilotkit, ag-ui-langgraph | `>=0.1.89`, `>=0.0.35` |
-| langgraph, langchain, langchain-openai | `>=0.4.0`, `>=1.0.0`, `>=0.3.0` |
-| tavily-python, python-dotenv | `>=0.5.0`, `>=1.0.0` |
+| copilotkit, ag-ui-langgraph | `==0.1.90`, `==0.0.35` |
+| langgraph, langchain, langchain-core, langchain-openai | `==1.2.22`, `==1.5.0`, `==1.8.0`, `==1.2.1` (bumped from 1.2.0 / 1.3.1 / 1.4.0 by plan 0008) |
+| tavily-python, python-dotenv | `==0.7.24`, `==1.2.2` |
+
+The agent and backend share one venv (root `requirements.txt` includes both), so the langgraph / langchain / langchain-core pins must be identical in `agent/requirements.txt` and `backend/requirements.txt`.
 
 Python version is **not pinned** in-repo; LangChain 1.x typically needs 3.10+.
 
@@ -52,7 +54,8 @@ Python version is **not pinned** in-repo; LangChain 1.x typically needs 3.10+.
 |---------|----------------------------|
 | fastapi, uvicorn, requests, python-dotenv | as above |
 | pandas, pyarrow, yfinance | RSU market cache |
-| langgraph, langchain, langchain-openai, langchain-community, langchain-core | planning workflow |
+| langgraph, langchain, langchain-openai, langchain-community, langchain-core | planning workflow (same pins as the agent) |
+| deepagents `==0.7.38` | optional LLM deck commentary (§5.6); pulls in `langchain-anthropic` / `langchain-google-genai` transitively, unused |
 | babel, numpy | workflow dependencies |
 
 ### Providers
@@ -260,8 +263,17 @@ START
 
 ### 5.6 PPT generator (dashboard + standalone CLI)
 
-- **Dashboard path:** After **Make plan**, `POST /financial-plan/run` returns `summary` plus JSON-serializable `workflow_state`. The plan review UI stores `workflow_state` on each `PlanTab` (browser memory only). **Download PPT** calls `POST /financial-plan/ppt-v2` with that state (proxied by Next.js at `/api/financial-plan/ppt`): [`Financial_Planning/PPTX_Migration/adapter.py`](Financial_Planning/PPTX_Migration/adapter.py) maps it to deck values and [`deck.py`](Financial_Planning/PPTX_Migration/deck.py) renders the 49-slide Goal Based Planning deck from [`FP-PPT-AI-NEW/`](FP-PPT-AI-NEW/README.md) (no LLM calls; sections appear only when the client has the data). The previous python-pptx deck (`ppt_builder.py` / `ppt_runner.py` / `ppt_utilities.py`, `PPT_io/` stencils, `POST /financial-plan/ppt`) was removed on 2026-10-14; it is preserved at git tag `legacy-ppt-pipeline`.
+- **Dashboard path:** After **Make plan**, `POST /financial-plan/run` returns `summary` plus JSON-serializable `workflow_state`. The plan review UI stores `workflow_state` on each `PlanTab` (browser memory only). **Download PPT** calls `POST /financial-plan/ppt-v2` with that state (proxied by Next.js at `/api/financial-plan/ppt`): [`Financial_Planning/PPTX_Migration/adapter.py`](Financial_Planning/PPTX_Migration/adapter.py) maps it to deck values and [`deck.py`](Financial_Planning/PPTX_Migration/deck.py) renders the 49-slide Goal Based Planning deck from [`FP-PPT-AI-NEW/`](FP-PPT-AI-NEW/README.md) (no LLM calls by default; sections appear only when the client has the data). The previous python-pptx deck (`ppt_builder.py` / `ppt_runner.py` / `ppt_utilities.py`, `PPT_io/` stencils, `POST /financial-plan/ppt`) was removed on 2026-10-14; it is preserved at git tag `legacy-ppt-pipeline`.
 - **Template:** `FP-PPT-AI-NEW/placeholder_template_package/financial_plan_template.pptx`, generated from the designed deck by `build_pptx_template.py --verify`. PDF export needs PowerPoint on the host.
+
+#### LLM commentary (optional, plan 0008)
+
+- **Switch:** `DECK_COMMENTARY_MODE=template` (default; deterministic f-strings in `adapter.py`) or `llm`. Per request: `POST /financial-plan/ppt-v2` body `"commentary": "template" | "llm"` (invalid → 400). CLI: `python -m Financial_Planning.PPTX_Migration.deck state.json -o out --commentary llm` (the CLI loads the repo-root `.env`).
+- **What changes:** only the 21 commentary sentences (e.g. `cashflow_comment`, `loan[i].comment`, `retirement_summary_1`). **Figures are never LLM-generated** — `adapter.py` is unchanged and still computes and formats every number; in `llm` mode its sentences become the fallback.
+- **How:** `Financial_Planning/PPTX_Migration/commentary/` — `rewrite.py` builds per-section facts (`sections.py`: the adapter function's own formatted output + the template sentence), makes **one** `deepagents` call per deck (`agent.py`, Azure `AZURE_API_*`, `StateBackend`, structured output), retries once for sections with missing keys, then `guard.py` checks every sentence: each ₹ / % / number must appear in that key's own facts (a row sees only its own row), length ≤ 1.3× the template, no markup, no promise words (`BANNED`). Any failure keeps the template sentence for that key; the deck always builds.
+- **Skills:** `commentary/skills/<section>/SKILL.md`, one per section (cashflow-health, asset-allocation, loans, goals-funding, protection, fixed-deposits, education, marriage, ssy, retirement, pf-ppf-nps, other-goals), translated from the adapter's sentence branches; the agent reads only those the deck needs. `house-style/SKILL.md` applies to every key and is injected into the system prompt rather than read on demand (live runs showed the agent skipping it and copying templates). Tone fixes are Markdown edits, not code.
+- **Observability:** response header `X-Deck-Commentary: <mode>; llm=<n>; fallback=<m>`; CLI writes `commentary.json` (`llm`, `fallback` with reasons, `retried`). Logs never include facts.
+- **Cost (measured):** ≈18–19k tokens and ≈15–20 s per deck on gpt-4o. Against the deployment's 50k tokens/min, about two LLM decks a minute; beyond that 429s/timeouts fall back to template text.
 
 ---
 
@@ -418,6 +430,8 @@ Airtable record
 | `NEXT_PUBLIC_LANGGRAPH_AGENT_ID` | CopilotKit | Must match `dashboard_agent` |
 | `FASTAPI_BASE_URL`, `FASTAPI_PORT` | Dashboard + proxies | Default `8001` |
 | `AIRTABLE_BASE_ID`, `AIRTABLE_TABLE`, `AIRTABLE_TOKEN` | Client data | Airtable PAT |
+| `DECK_COMMENTARY_MODE` | Download PPT | `template` (default) or `llm` — LLM-written deck commentary via deepagents (§5.6); uses `AZURE_API_*` |
+| `DECK_COMMENTARY_TIMEOUT` | Download PPT, `llm` mode | Seconds for the whole commentary step incl. one retry; default `90`, then template fallback |
 | `NODE_ENV=production` | `next build` | Standard Next |
 
 Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and planning modules via `python-dotenv`.

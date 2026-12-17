@@ -28,10 +28,14 @@ import os
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from .adapter import adapt
+from .schema import PlanValues
+
+COMMENTARY_MODES = ("template", "llm")
 
 PACKAGE = (Path(__file__).resolve().parents[2]
            / "FP-PPT-AI-NEW" / "placeholder_template_package")
@@ -49,6 +53,7 @@ class Deck:
     pdf: bytes | None
     values: dict            # what the adapter produced, for debugging
     report: str             # the populator's summary (slides kept / omitted)
+    commentary: dict = field(default_factory=lambda: {"mode": "template"})  # rewrite report (plan 0008)
 
 
 def _safe(name: str) -> str:
@@ -56,15 +61,25 @@ def _safe(name: str) -> str:
 
 
 def build_deck(final_state: dict, pdf: bool = True, advisor: dict | None = None,
-               review_on=None) -> Deck:
+               review_on=None, commentary: str | None = None) -> Deck:
     """Build the deck for one workflow run.
 
     Strict: a token left without a value is an error, never a [[token]] in a
     client deck. advisor is {name, designation, email} for the contact slide.
+    commentary is "template" or "llm"; None reads DECK_COMMENTARY_MODE
+    (default "template").
     """
+    mode = (commentary or os.getenv("DECK_COMMENTARY_MODE") or "template").strip().lower()
+    if mode not in COMMENTARY_MODES:
+        raise ValueError(f"commentary must be one of {', '.join(COMMENTARY_MODES)}, got {mode!r}")
     if not POPULATOR.is_file():
         raise DeckError(f"deck renderer not found: {POPULATOR}")
     values = adapt(final_state, review_on=review_on, advisor=advisor).to_values()
+    commentary_report = {"mode": "template"}
+    if mode == "llm":
+        from .commentary.rewrite import rewrite  # lazy: template mode never imports deepagents
+        values, commentary_report = rewrite(values, final_state, review_on or date.today())
+        values = PlanValues(**values).to_values()  # re-validate against the token manifest
     name = _safe(str(final_state.get("client_data", {}).get("client_data", {}).get("name", "client")))
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -84,7 +99,7 @@ def build_deck(final_state: dict, pdf: bool = True, advisor: dict | None = None,
             raise DeckError(f"renderer wrote no deck\n{report}")
         return Deck(name=name, pptx=pptx_path.read_bytes(),
                     pdf=pdf_path.read_bytes() if pdf and pdf_path.is_file() else None,
-                    values=values, report=report)
+                    values=values, report=report, commentary=commentary_report)
 
 
 def _load_state(path: Path) -> dict:
@@ -98,12 +113,19 @@ def main(argv=None):
     parser.add_argument("state", type=Path, nargs="+", help="final_state JSON file(s)")
     parser.add_argument("-o", "--out", type=Path, default=Path("deck_out"))
     parser.add_argument("--no-pdf", action="store_true", help="write only the PPTX")
+    parser.add_argument("--commentary", choices=COMMENTARY_MODES, default=None,
+                        help="template (default) or llm; overrides DECK_COMMENTARY_MODE")
     args = parser.parse_args(argv)
+
+    # The servers load the repo-root .env at startup; the CLI must too, or
+    # --commentary llm has no Azure credentials.
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
     failed = 0
     for path in args.state:
         try:
-            deck = build_deck(_load_state(path), pdf=not args.no_pdf)
+            deck = build_deck(_load_state(path), pdf=not args.no_pdf, commentary=args.commentary)
         except Exception as exc:  # report and carry on with the next client
             failed += 1
             print(f"FAILED {path}: {exc}", file=sys.stderr)
@@ -115,6 +137,8 @@ def main(argv=None):
             (folder / f"{deck.name}.pdf").write_bytes(deck.pdf)
         (folder / "values.json").write_text(json.dumps(deck.values, indent=2, ensure_ascii=False),
                                             encoding="utf-8")
+        (folder / "commentary.json").write_text(json.dumps(deck.commentary, indent=2, ensure_ascii=False),
+                                                encoding="utf-8")
         kept = next((l for l in deck.report.splitlines() if l.startswith("Populated")), "")
         print(f"{deck.name}: {kept.split(' -> ')[0]} -> {folder}")
     sys.exit(1 if failed else 0)
