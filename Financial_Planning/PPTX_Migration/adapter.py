@@ -358,7 +358,9 @@ def _cashflow(fs, review_on):
     existing = _existing_sips(fs)
     sips = new_sips + existing
     if not income:
-        return {}
+        # A retired client, or salary missing in Airtable: the slides still
+        # ship, so say so plainly rather than leaving their tokens unfilled.
+        return _cashflow_without_income(fs, expenses, emis, sips)
     surplus = income - expenses - emis - sips
     shares = _apportion({"expenses": expenses, "emis": emis, "savings": sips}, income)
 
@@ -413,14 +415,70 @@ def _health_score(savings_rate, emi_ratio, reserve_months, liquidity_ratio):
     """0-100, the mean of four sub-scores, each capped at 1:
     savings rate against 30% of income, EMIs under 30% of income (zero at
     60%), an emergency reserve against six months, and liquid assets against
-    30% of the total. Stated here so the gauge can be explained."""
+    30% of the total. Stated here so the gauge can be explained.
+
+    With no income recorded, savings_rate is None and that part is left out
+    (a savings rate has no meaning without income); the caller passes an
+    emi_ratio of 0 when there are no EMIs and 1 when there are, which scores
+    debt with no income as the maximum strain."""
     parts = [
-        min(1.0, savings_rate / 0.30),
         1.0 if emi_ratio <= 0.30 else max(0.0, 1 - (emi_ratio - 0.30) / 0.30),
         min(1.0, reserve_months / 6),
         min(1.0, liquidity_ratio / 0.30),
     ]
+    if savings_rate is not None:
+        parts.insert(0, min(1.0, savings_rate / 0.30))
     return int(round(100 * sum(parts) / len(parts)))
+
+
+def _emi_note(fs):
+    kinds = []
+    for l in fs.get("liabilities") or []:
+        kind = re.sub(r"\s*loan\s*$", "", str(l.get("type", "")), flags=re.I).strip().lower()
+        if kind and kind not in kinds:
+            kinds.append(kind)
+    if not kinds:
+        return "no loans"
+    return (" and ".join([", ".join(kinds[:-1]), kinds[-1]]) if len(kinds) > 1 else kinds[0]) \
+        + " loan" + ("s" if len(kinds) > 1 else "")
+
+
+def _health_tone(score):
+    return "strong" if score >= 75 else "stable" if score >= 55 else "under strain"
+
+
+def _cashflow_without_income(fs, expenses, emis, sips):
+    """Slides 3 and 7 for a client with no monthly income recorded."""
+    liquid = _number(fs.get("liquid_pool"))
+    outgo = expenses + emis
+    months = liquid / outgo if outgo else 0
+    reserve = f"{months:.0f} months" if months >= 1 else "Under a month"
+    score = _health_score(None, 1.0 if emis else 0.0, months,
+                          _number((fs.get("financial_overview") or {}).get("liquidity_ratio")))
+    parts = [f"{_money(v)} of {what}" for v, what in
+             ((expenses, "household expenses"), (emis, "EMIs"), (sips, "SIPs")) if v]
+    if parts:
+        listed = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+        comment = f"No monthly income is recorded. Monthly outgoings are {listed}."
+    else:
+        comment = "No monthly income or outgoings are recorded."
+    return {
+        "gross_monthly_income": "Nil",
+        "gross_monthly_income_short": "Nil",
+        "monthly_expenses": _rupees(expenses),
+        "expenses_pct": DASH,
+        "emis_pct": DASH,
+        "savings_pct": DASH,
+        "emi_note": _emi_note(fs),
+        "monthly_surplus": "Nil",
+        "cashflow_comment": comment,
+        "emergency_reserve": reserve,
+        "health_score": f"{score}%",
+        "health_summary": (
+            f"Your financial health is {_health_tone(score)}, with a score of {score}%. With no monthly "
+            f"income recorded, the score rests on liquid assets, which cover {reserve.lower()} of outgoings"
+            + (f", against {_money(emis)} a month in EMIs." if emis else ", with no EMIs to service.")),
+    }
 
 
 def _apportion(parts, whole):
@@ -484,6 +542,8 @@ def _assets(fs):
         values["allocation_comment"] = (
             f"{label.capitalize()} is the largest holding at {share:.0%} of assets. "
             f"Liquid assets are {overview.get('liquid', 0):.0f}% of the total, which is what the goals can draw on.")
+    else:
+        values["allocation_comment"] = "No assets are recorded yet, so there is no allocation to show."
     retire = [k.upper() for k in ("epf", "ppf", "nps") if k in totals]
     values["bucket_retirement_desc"] = (
         f"{', '.join(retire)} are long-lock assets, counted towards retirement only." if retire
@@ -603,6 +663,12 @@ def _goals_section(fs, review_on):
         values["goals_funding_intro"] = (
             f"{_words(len(goals)).capitalize()} goal{'s' if len(goals) != 1 else ''}, in the order the money is needed. "
             "Each slide states the target in the year it falls due, and the sources that meet it.")
+    else:
+        # No goal with a target year: the section's intro slides still ship.
+        # pptx_derive fills the goal years from the roadmap, which is empty here.
+        values["goals_section_intro"] = "No goals are recorded in this plan yet."
+        values["goals_funding_intro"] = "With no goals recorded, there is nothing to fund yet."
+        values["first_goal_year"] = values["last_goal_year"] = DASH
 
     # Road-map
     values["roadmap"] = [
@@ -1235,9 +1301,13 @@ def _misc_goals(fs, review_on):
                    for label, terms, value in _fit(_source_groups(g), 4)]
         if not sources:
             sources = [{"label": "Not yet funded", "terms": "", "value": "₹0"}]
-        # The two-row stencil draws both rows; a goal with one source leaves
-        # the second blank rather than unfilled.
-        while len(sources) < 2:
+        # Each stencil draws all of its rows: the narrow goal slide two, the
+        # wide one (used when a goal has more than two sources) four. Spare rows
+        # are left blank rather than unfilled, or strict rendering rejects the
+        # deck. Keep 2 / 4 in step with GOAL_ROWS and the wide stencil in
+        # FP-PPT-AI-NEW/placeholder_template_package/populate_pptx.py.
+        slots = 2 if len(sources) <= 2 else 4
+        while len(sources) < slots:
             sources.append({"label": "", "terms": "", "value": ""})
         margin = reached - target
         rows.append({
