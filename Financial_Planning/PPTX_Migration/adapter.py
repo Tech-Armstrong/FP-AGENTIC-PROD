@@ -1370,7 +1370,7 @@ def adapt(final_state, review_on=None, advisor=None):
     info = _client_info(fs)
     values["life_expectancy"] = str(info.get("life_expectancy") or 85)
     advisor = advisor or {}
-    values["advisor_name"] = advisor.get("name") or "Armstrong Capital"
+    values["advisor_name"] = advisor.get("name") or "Armstrong Invest"
     values["advisor_designation"] = advisor.get("designation") or "Wealth Advisory"
     values["advisor_email"] = advisor.get("email") or DASH
 
