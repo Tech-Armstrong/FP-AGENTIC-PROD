@@ -1,0 +1,63 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	calculate_age(calculate_age)
+	goals_future_value(goals_future_value)
+	calculate_education_funding(calculate_education_funding)
+	calculate_retirement_corpus(calculate_retirement_corpus)
+	calculate_all_retirement_investments(calculate_all_retirement_investments)
+	retirement_goal(retirement_goal)
+	asset_basket_classification(asset_basket_classification)
+	calculate_liquid_asset_value(calculate_liquid_asset_value)
+	calculate_term_insurance_requirement(calculate_term_insurance_requirement)
+	calculate_fixed_assets_value(calculate_fixed_assets_value)
+	plan_goals(plan_goals)
+	calculate_asset_percentages_and_ratios(calculate_asset_percentages_and_ratios)
+	risk_appetite_assessment(risk_appetite_assessment)
+	suggest_goal_order(suggest_goal_order)
+	goal_prioritization(goal_prioritization)
+	education_fees_calculation(education_fees_calculation)
+	plan_prepayments(plan_prepayments)
+	freed_emi_by_year(freed_emi_by_year)
+	invest_monthly_surplus(invest_monthly_surplus)
+	choose_optimal_strategy(choose_optimal_strategy)
+	add_goals(add_goals)
+	update_ulip_current_values(update_ulip_current_values)
+	wealth_at_retirement(wealth_at_retirement)
+	calculate_retirement_annuity(calculate_retirement_annuity)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> calculate_age;
+	add_goals --> update_ulip_current_values;
+	asset_basket_classification --> risk_appetite_assessment;
+	calculate_age --> calculate_retirement_corpus;
+	calculate_all_retirement_investments --> retirement_goal;
+	calculate_asset_percentages_and_ratios --> suggest_goal_order;
+	calculate_education_funding --> goals_future_value;
+	calculate_fixed_assets_value --> calculate_asset_percentages_and_ratios;
+	calculate_liquid_asset_value --> calculate_term_insurance_requirement;
+	calculate_retirement_corpus --> calculate_all_retirement_investments;
+	calculate_term_insurance_requirement --> calculate_fixed_assets_value;
+	choose_optimal_strategy --> invest_monthly_surplus;
+	education_fees_calculation --> calculate_education_funding;
+	freed_emi_by_year --> plan_goals;
+	goal_prioritization --> freed_emi_by_year;
+	goals_future_value --> add_goals;
+	invest_monthly_surplus --> wealth_at_retirement;
+	plan_goals -. &nbsp;END&nbsp; .-> __end__;
+	plan_goals -. &nbsp;False&nbsp; .-> choose_optimal_strategy;
+	plan_goals -. &nbsp;True&nbsp; .-> plan_prepayments;
+	plan_prepayments --> plan_goals;
+	retirement_goal -. &nbsp;True&nbsp; .-> education_fees_calculation;
+	retirement_goal -. &nbsp;False&nbsp; .-> goals_future_value;
+	risk_appetite_assessment --> calculate_liquid_asset_value;
+	suggest_goal_order --> goal_prioritization;
+	update_ulip_current_values --> asset_basket_classification;
+	wealth_at_retirement --> calculate_retirement_annuity;
+	calculate_retirement_annuity --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

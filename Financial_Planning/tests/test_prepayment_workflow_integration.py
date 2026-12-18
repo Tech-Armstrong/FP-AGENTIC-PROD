@@ -107,6 +107,7 @@ def workflow_module(monkeypatch):
     """The workflow graph binds node functions at import, so reload it around the stubs."""
     import Financial_Planning.Workflow.workflow as wf
     monkeypatch.setattr(agentic_nodes, "risk_appetite_assessment", _stub_risk)
+    monkeypatch.setattr(agentic_nodes, "suggest_goal_order", lambda state: {})  # plan 0012: no LLM
     monkeypatch.setattr(agentic_nodes, "goal_prioritization", _stub_prioritise)
     calls = {"plan_prepayments": 0}
     real = allocations_nodes.plan_prepayments

@@ -20,6 +20,7 @@ import {
   type PlanInputSnapshot,
 } from "@/lib/planInputValidation";
 import { SsyTrackerSection, type SsySummaryEntry } from "./SsyTrackerSection";
+import { GoalOrderDialog, type GoalOrderItem } from "./GoalOrderDialog";
 import { PieChart } from "./generative-ui/PieChart";
 
 type SchemeBreakdownRow = {
@@ -62,10 +63,13 @@ export type PlanSummary = {
   ending_monthly_surplus?: number | null;
   sorted_goals_preview?: {
     goal_name?: string;
-    priority_score?: number;
+    priority_rank?: number | null;
+    priority_score?: number | null;
     target_year?: number;
     corpus_needed?: number;
   }[];
+  /** "advisor" when the advisor set the goal order (plan 0012), else "suggested" / "preset". */
+  goal_order_source?: string | null;
   goal_allocation_preview?: GoalAlloc[];
   loans_exist?: boolean;
   final_unused_monthly_surplus?: number | null;
@@ -174,6 +178,11 @@ export type RsuPortfolioPreviewEntry = {
 
 export type PlanResponse = {
   ok?: boolean;
+  /** "awaiting_goal_order": the plan is paused for the advisor's goal order (plan 0012). */
+  status?: "complete" | "awaiting_goal_order";
+  thread_id?: string;
+  goals?: GoalOrderItem[];
+  note?: string;
   summary?: PlanSummary;
   workflow_state?: Record<string, unknown>;
   detail?: string;
@@ -757,6 +766,14 @@ export function FinancialPlanPanel({
     message: string;
   } | null>(null);
   const [overlayStep, setOverlayStep] = React.useState(0);
+  // A plan paused for the advisor's goal order, with what the run was started with.
+  const [goalOrder, setGoalOrder] = React.useState<{
+    threadId: string;
+    goals: GoalOrderItem[];
+    note: string | null;
+    runOverrides: PlanOverrides | null;
+    inputSnapshot: PlanInputSnapshot;
+  } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<{
     msg: string;
@@ -809,8 +826,11 @@ export function FinancialPlanPanel({
       record_id: string;
       overrides?: PlanOverrides;
       education_targets?: EducationTargetPayload[];
+      interactive_goal_order: boolean;
     } = {
       record_id: recordId!,
+      // Pause at goal prioritization so the advisor sets the goal order (plan 0012).
+      interactive_goal_order: true,
     };
     if (overrides && Object.keys(overrides).length > 0) {
       payload.overrides = overrides;
@@ -832,10 +852,32 @@ export function FinancialPlanPanel({
     return data;
   };
 
+  const completePlan = (
+    data: PlanResponse,
+    runOverrides: PlanOverrides | null,
+    inputSnapshot: PlanInputSnapshot,
+  ) => {
+    if (data.summary) {
+      onPlanComplete({
+        overrides: runOverrides,
+        appliedRates: resolveAppliedRates(originalRates, runOverrides),
+        inputSnapshot,
+        summary: data.summary,
+        workflowState: data.workflow_state,
+        label: nextPlanTabLabel(planTabs.length),
+      });
+    }
+    setStatus({
+      msg: "Plan ready — review below.",
+      type: "success",
+    });
+  };
+
   const runPlan = async (educationTargetsPayload?: EducationTargetPayload[]) => {
     if (!recordId) return;
     setLoading(true);
     setError(null);
+    setGoalOrder(null);
     setStatus({ msg: "Generating financial plan…", type: "info" });
     try {
       const runOverrides =
@@ -843,27 +885,65 @@ export function FinancialPlanPanel({
           ? planOverrides
           : null;
       const data = await postPlanRun(runOverrides, educationTargetsPayload);
-      if (data.summary) {
-        onPlanComplete({
-          overrides: runOverrides,
-          appliedRates: resolveAppliedRates(originalRates, runOverrides),
+      if (data.status === "awaiting_goal_order" && data.thread_id && data.goals?.length) {
+        setGoalOrder({
+          threadId: data.thread_id,
+          goals: data.goals,
+          note: data.note || null,
+          runOverrides,
           inputSnapshot: currentInputSnapshot,
-          summary: data.summary,
-          workflowState: data.workflow_state,
-          label: nextPlanTabLabel(planTabs.length),
         });
+        setStatus({ msg: "Set the goal order to finish the plan.", type: "info" });
+        return;
       }
-
-      setStatus({
-        msg: "Plan ready — review below.",
-        type: "success",
-      });
+      completePlan(data, runOverrides, currentInputSnapshot);
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);
       setStatus({ msg, type: "error" });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const confirmGoalOrder = async (goalKeys: string[]) => {
+    const paused = goalOrder;
+    if (!paused) return;
+    setGoalOrder(null);
+    setLoading(true);
+    setError(null);
+    setStatus({ msg: "Funding goals in your order…", type: "info" });
+    try {
+      const res = await fetch("/api/financial-plan/resume", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: paused.threadId, goal_order: goalKeys }),
+      });
+      const data = (await res.json()) as PlanResponse;
+      if (!res.ok) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "Plan run failed");
+      }
+      completePlan(data, paused.runOverrides, paused.inputSnapshot);
+    } catch (e) {
+      const msg = (e as Error).message;
+      setError(msg);
+      setStatus({ msg, type: "error" });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const cancelGoalOrder = () => {
+    const paused = goalOrder;
+    setGoalOrder(null);
+    setStatus({ msg: "Plan cancelled — the goal order was not set.", type: "info" });
+    if (paused) {
+      // Frees the paused run on the server; nothing to do if it fails (it expires).
+      void fetch("/api/financial-plan/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: paused.threadId }),
+      }).catch(() => undefined);
     }
   };
 
@@ -953,6 +1033,14 @@ export function FinancialPlanPanel({
   return (
     <>
       {loading ? <PlanGeneratingOverlay activeStep={overlayStep} /> : null}
+      {goalOrder && !loading ? (
+        <GoalOrderDialog
+          goals={goalOrder.goals}
+          note={goalOrder.note}
+          onConfirm={confirmGoalOrder}
+          onCancel={cancelGoalOrder}
+        />
+      ) : null}
       {warningOverlay ? (
         <PlanWarningOverlay
           title={warningOverlay.title}
@@ -1001,7 +1089,7 @@ export function FinancialPlanPanel({
           <button
             type="button"
             onClick={onMakePlanClick}
-            disabled={disabled || loading || !recordId || Boolean(makePlanBlockReason)}
+            disabled={disabled || loading || Boolean(goalOrder) || !recordId || Boolean(makePlanBlockReason)}
             title={makePlanBlockReason ?? undefined}
             className={cn(
               "inline-flex shrink-0 items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition",
@@ -1753,14 +1841,20 @@ export function FinancialPlanPanel({
                   <ReviewSectionTitle icon={Landmark}>
                     Prioritized goals
                   </ReviewSectionTitle>
+                  {s.goal_order_source === "advisor" ? (
+                    <p className="-mt-1 mb-2 text-[0.78rem] text-slate-500 dark:text-slate-400">
+                      Order set by the advisor; goals are funded top to bottom.
+                    </p>
+                  ) : null}
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
                     <table className="min-w-full border-collapse text-[0.83rem]">
                       <thead>
                         <tr className="border-b-2 border-slate-200 bg-slate-100 text-left text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                          <th className="px-2.5 py-1.5 font-semibold">#</th>
                           <th className="px-2.5 py-1.5 font-semibold">Goal</th>
-                          <th className="px-2.5 py-1.5 font-semibold">Score</th>
                           <th className="px-2.5 py-1.5 font-semibold">Year</th>
                           <th className="px-2.5 py-1.5 font-semibold">Corpus</th>
+                          <th className="px-2.5 py-1.5 font-semibold">AI score</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1769,17 +1863,20 @@ export function FinancialPlanPanel({
                             key={i}
                             className="border-b border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800/50"
                           >
+                            <td className="px-2.5 py-1.5 font-semibold text-slate-700 dark:text-slate-300">
+                              {row.priority_rank ?? i + 1}
+                            </td>
                             <td className="px-2.5 py-1.5 text-slate-800 dark:text-slate-200">
                               {row.goal_name}
-                            </td>
-                            <td className="px-2.5 py-1.5">
-                              {row.priority_score ?? "—"}
                             </td>
                             <td className="px-2.5 py-1.5">
                               {row.target_year ?? "—"}
                             </td>
                             <td className="px-2.5 py-1.5">
                               {fmtInr(row.corpus_needed)}
+                            </td>
+                            <td className="px-2.5 py-1.5">
+                              {row.priority_score ?? "—"}
                             </td>
                           </tr>
                         ))}
