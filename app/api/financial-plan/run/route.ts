@@ -6,6 +6,7 @@ export async function POST(req: Request) {
     record_id?: string;
     education_targets?: unknown[];
     overrides?: unknown;
+    interactive_goal_order?: boolean;
   } = {};
   try {
     body = await req.json();
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
       record_id,
       ...(education_targets ? { education_targets } : {}),
       ...(body.overrides ? { overrides: body.overrides } : {}),
+      // plan 0012: pause for the advisor's goal order -> /api/financial-plan/resume
+      ...(body.interactive_goal_order === true ? { interactive_goal_order: true } : {}),
     }),
   });
   return NextResponse.json(data, { status: ok ? 200 : status });

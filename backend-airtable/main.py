@@ -40,7 +40,11 @@ from rsu_market import (  # noqa: E402
 logger = logging.getLogger(__name__)
 from financial_plan_runner import (  # noqa: E402
     FinancialPlanDependencyError,
+    PlanSessionNotFound,
+    cancel_financial_plan,
+    resume_financial_plan,
     run_financial_plan_for_client,
+    start_financial_plan_for_client,
 )
 from client_patch_fields import (  # noqa: E402
     ClientPatchValidationError,
@@ -121,6 +125,17 @@ class FinancialPlanRequest(BaseModel):
     record_id: str
     education_targets: list[EducationTarget] | None = None
     overrides: "PlanOverrides | None" = None
+    # plan 0012: pause at goal prioritization so the advisor sets the goal order
+    interactive_goal_order: bool = False
+
+
+class FinancialPlanResumeRequest(BaseModel):
+    thread_id: str
+    goal_order: list[str]
+
+
+class FinancialPlanCancelRequest(BaseModel):
+    thread_id: str
 
 
 class ClientPatchRequest(BaseModel):
@@ -855,6 +870,9 @@ def run_financial_plan(req: FinancialPlanRequest):
                 row["user_target_corpus_post_graduation"] = float(t.pg_target_amount)
     client_payload = apply_plan_overrides(client_payload, req.overrides)
     try:
+        if req.interactive_goal_order:
+            # {"status": "awaiting_goal_order", "thread_id", "goals"} -> POST /financial-plan/resume
+            return start_financial_plan_for_client(client_payload)
         return run_financial_plan_for_client(client_payload)
     except FinancialPlanDependencyError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -863,6 +881,42 @@ def run_financial_plan(req: FinancialPlanRequest):
         raise HTTPException(
             status_code=500, detail=f"Financial plan failed: {exc}"
         ) from exc
+
+
+@app.post("/financial-plan/resume")
+def resume_financial_plan_run(req: FinancialPlanResumeRequest):
+    """Finish a plan paused for the advisor's goal order (plan 0012).
+
+    goal_order lists every goal once, as the goal_key (or goal_name) from the run response.
+    404: no paused plan under thread_id (finished, cancelled, expired after 2 h, or the API restarted).
+    400: the order does not list every goal exactly once; the plan stays paused.
+    """
+    import traceback
+
+    try:
+        return resume_financial_plan(req.thread_id, req.goal_order)
+    except PlanSessionNotFound as exc:
+        raise HTTPException(
+            status_code=404,
+            detail="This plan is no longer waiting for a goal order (it finished, was cancelled, "
+                   "expired, or the server restarted). Click Make plan again.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FinancialPlanDependencyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=500, detail=f"Financial plan failed: {exc}"
+        ) from exc
+
+
+@app.post("/financial-plan/cancel")
+def cancel_financial_plan_run(req: FinancialPlanCancelRequest):
+    """Drop a plan paused for the advisor's goal order (the dialog was closed)."""
+    cancel_financial_plan(req.thread_id)
+    return {"ok": True}
 
 
 if __name__ == "__main__":

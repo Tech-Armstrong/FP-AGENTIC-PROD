@@ -51,6 +51,11 @@ _STUBS = {
             "FinancialPlanDependencyError", (Exception,), {}
         ),
         run_financial_plan_for_client=lambda *a, **k: {},
+        # plan 0012: interactive goal order
+        PlanSessionNotFound=type("PlanSessionNotFound", (KeyError,), {}),
+        start_financial_plan_for_client=lambda *a, **k: {},
+        resume_financial_plan=lambda *a, **k: {},
+        cancel_financial_plan=lambda *a, **k: None,
     ),
 }
 

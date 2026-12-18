@@ -436,6 +436,7 @@ def summarize_plan_state(state: dict) -> dict:
         goal_rows = [
             {
                 "goal_name": g.get("goal_name"),
+                "priority_rank": g.get("priority_rank"),
                 "priority_score": g.get("priority_score"),
                 "target_year": g.get("target_year"),
                 "corpus_needed": g.get("corpus_needed"),
@@ -809,6 +810,7 @@ def summarize_plan_state(state: dict) -> dict:
         "ending_liquid_pool": _last_num(oga.get("ending_liquid_pool")) if isinstance(oga, dict) else None,
         "ending_monthly_surplus": _last_num(oga.get("ending_monthly_surplus")) if isinstance(oga, dict) else None,
         "sorted_goals_preview": goal_rows,
+        "goal_order_source": state.get("goal_order_source"),
         "goal_allocation_preview": alloc_preview,
         "loans_exist": state.get("loans_exist"),
         "loan_prepayment_preview": _build_loan_prepayment_preview(state),
@@ -869,3 +871,121 @@ def run_financial_plan_for_client(
     if include_workflow_state:
         result["workflow_state"] = json_safe_workflow_state(raw)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Interactive runs: the advisor sets the goal order (plan 0012)
+# ---------------------------------------------------------------------------
+
+PLAN_SESSION_TTL_SECONDS = 2 * 60 * 60   # a paused run is dropped after 2 h
+_plan_sessions: dict[str, float] = {}    # thread_id -> time.monotonic() at start
+
+
+class PlanSessionNotFound(KeyError):
+    """No paused plan under this id: never started, finished, cancelled, expired or the API restarted."""
+
+
+def _load_interactive_workflow():
+    try:
+        from Financial_Planning.Workflow import workflow as wf
+
+        return wf
+    except ModuleNotFoundError as e:
+        name = getattr(e, "name", None) or str(e)
+        raise FinancialPlanDependencyError(
+            "Missing Python package(s) for Make plan. Use the same venv as the FastAPI server and run: "
+            "pip install -r backend/requirements.txt "
+            f"(import failed for: {name})."
+        ) from e
+
+
+def _purge_expired_sessions(wf) -> None:
+    import time
+
+    now = time.monotonic()
+    for thread_id, started in list(_plan_sessions.items()):
+        if now - started > PLAN_SESSION_TTL_SECONDS:
+            _plan_sessions.pop(thread_id, None)
+            wf.cancel_interactive_workflow(thread_id)
+
+
+def _interactive_response(outcome: dict, include_workflow_state: bool) -> dict:
+    if outcome["status"] == "awaiting_goal_order":
+        return {
+            "ok": True,
+            "status": "awaiting_goal_order",
+            "thread_id": outcome["thread_id"],
+            "goals": outcome.get("goals") or [],
+            "note": outcome.get("note") or "",
+        }
+    _plan_sessions.pop(outcome["thread_id"], None)
+    raw = outcome["state"]
+    result: dict = {"ok": True, "status": "complete", "summary": summarize_plan_state(raw)}
+    if include_workflow_state:
+        result["workflow_state"] = json_safe_workflow_state(raw)
+    return result
+
+
+def start_financial_plan_for_client(
+    client_payload: dict,
+    *,
+    include_workflow_state: bool = True,
+) -> dict:
+    """Run the plan until the advisor's goal order is needed.
+
+    Returns {"ok", "status": "awaiting_goal_order", "thread_id", "goals"} -- send the
+    order to resume_financial_plan -- or, when there is nothing to order (fewer than
+    two goals), the finished plan with "status": "complete".
+    """
+    import time
+    import uuid
+
+    ensure_fp_runtime()
+    wf = _load_interactive_workflow()
+    _purge_expired_sessions(wf)
+    thread_id = uuid.uuid4().hex
+    _plan_sessions[thread_id] = time.monotonic()
+    try:
+        outcome = wf.start_interactive_workflow(deepcopy(client_payload), thread_id)
+    except Exception:
+        _plan_sessions.pop(thread_id, None)
+        wf.cancel_interactive_workflow(thread_id)
+        raise
+    return _interactive_response(outcome, include_workflow_state)
+
+
+def resume_financial_plan(
+    thread_id: str,
+    goal_order: list[str],
+    *,
+    include_workflow_state: bool = True,
+) -> dict:
+    """Finish a paused plan with the advisor's goal order (goal keys or names, each once).
+
+    PlanSessionNotFound: nothing paused under thread_id. ValueError: the order does not
+    list every goal exactly once (the plan stays paused).
+    """
+    ensure_fp_runtime()
+    wf = _load_interactive_workflow()
+    _purge_expired_sessions(wf)
+    if thread_id not in _plan_sessions:
+        raise PlanSessionNotFound(thread_id)
+    try:
+        outcome = wf.resume_interactive_workflow(thread_id, goal_order)
+    except KeyError as exc:
+        _plan_sessions.pop(thread_id, None)
+        raise PlanSessionNotFound(thread_id) from exc
+    except ValueError:
+        raise
+    except Exception:
+        _plan_sessions.pop(thread_id, None)
+        wf.cancel_interactive_workflow(thread_id)
+        raise
+    return _interactive_response(outcome, include_workflow_state)
+
+
+def cancel_financial_plan(thread_id: str) -> None:
+    """Drop a paused plan (the advisor closed the goal-order dialog)."""
+    wf = _load_interactive_workflow()
+    _plan_sessions.pop(thread_id, None)
+    wf.cancel_interactive_workflow(thread_id)

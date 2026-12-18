@@ -102,7 +102,7 @@ Python version is **not pinned** in-repo; LangChain 1.x typically needs 3.10+.
 │       ▼                      │                              Azure OpenAI
 │ Financial_Planning/          │
 │  Workflow/workflow.py        │
-│  (20-node StateGraph)        │──► Azure OpenAI (risk + goal_prioritization nodes)
+│  (StateGraph, HITL pause)    │──► Azure OpenAI (risk + suggest_goal_order nodes)
 │       │                      │──► pickle fee tables, RSU parquet, utility math
 │       ▼                      │
 │  returns { ok, summary }     │  (full state discarded; summary only to UI)
@@ -147,16 +147,16 @@ Python version is **not pinned** in-repo; LangChain 1.x typically needs 3.10+.
 
 ## 5. Financial planning workflow
 
-**Source of truth:** `Financial_Planning/Workflow/workflow.py` — `graph = StateGraph(ClientState)`, compiled as `workflow = graph.compile()`.
+**Source of truth:** `Financial_Planning/Workflow/workflow.py` — `graph = StateGraph(ClientState)`, compiled twice: `workflow = graph.compile()` (batch/CLI; never pauses) and `interactive_workflow = graph.compile(checkpointer=InMemorySaver())` (Make plan; pauses for the advisor's goal order, plan 0012).
 
 ### 5.1 Trigger and persistence
 
 | Step | Implementation |
 |------|----------------|
-| UI | `components/FinancialPlanPanel.tsx` — **Generate Financial Plan** / Make plan; `POST` body `{ record_id }` |
+| UI | `components/FinancialPlanPanel.tsx` — **Generate Financial Plan** / Make plan; `POST` body `{ record_id, interactive_goal_order: true, … }`. When the run pauses, `components/GoalOrderDialog.tsx` asks the advisor to order the goals (pre-filled with the AI suggestion), then `POST /api/financial-plan/resume` (or `/cancel`) |
 | Next proxy | `app/api/financial-plan/run/route.ts` |
 | Backend | `backend/airtable_main.py` `run_financial_plan()` — re-fetches Airtable record, `airtable_record_to_client_data()`, then `run_financial_plan_for_client()` |
-| Runner | `backend/financial_plan_runner.py` — `os.chdir(REPO_ROOT)`, `workflow.invoke(...)`, `summarize_plan_state()` |
+| Runner | `backend/financial_plan_runner.py` — `os.chdir(REPO_ROOT)`; interactive: `start_financial_plan_for_client()` → `start_interactive_workflow()` (returns `awaiting_goal_order` + `thread_id`), `resume_financial_plan()` / `cancel_financial_plan()`; batch: `workflow.invoke(...)`; then `summarize_plan_state()`. Paused runs live in the process's `InMemorySaver` — lost on API restart, purged after `PLAN_SESSION_TTL_SECONDS` (2 h) |
 | Response | `{ "ok": true, "summary": { ... } }` — **not** full LangGraph state |
 | Stored where | **Browser React state only** (`planResult` in `ClientsDashboard` via `onPlanResult`). Lost on refresh. **No DB, no Airtable write-back.** |
 | Chat visibility | `useCopilotReadable` exposes `plan_summary` when `generated: true` (`components/ClientsDashboard.tsx`) |
@@ -174,6 +174,8 @@ Defined in `Financial_Planning/Models/client_data_state.py` as a `TypedDict`.
     "loan_prepayed_times": 0,
     "used_monthly_surplus": [0],
     "optimal_selected": False,
+    "goal_order_mode": "auto",       # "human" on the interactive path
+    # "goal_order": [...]            # optional preset order (goal keys "g0".. or names) — skips the pause
 }
 ```
 
@@ -183,7 +185,7 @@ Defined in `Financial_Planning/Models/client_data_state.py` as a `TypedDict`.
 
 ### 5.3 Node list and DAG (actual edges)
 
-**23 active nodes** (emergency-fund node is commented out in `workflow.py` lines 58–59).
+**24 active nodes** (emergency-fund node is commented out in `workflow.py` lines 58–59).
 
 ```
 START
@@ -202,7 +204,8 @@ START
   → calculate_term_insurance_requirement
   → calculate_fixed_assets_value
   → calculate_asset_percentages_and_ratios
-  → goal_prioritization               ← LLM
+  → suggest_goal_order                ← LLM (suggestion only)
+  → goal_prioritization               ← HUMAN: interrupt() waits for the advisor's order (interactive mode)
   → freed_emi_by_year
   → plan_goals
   → [conditional: check_for_pre_payment]
@@ -222,6 +225,8 @@ START
 | `retirement_goal` | `check_for_kid` | `education_fees_calculation` | `goals_future_value` | Reads `state['client_data']['client_data']['if_any_kids']` |
 | `plan_goals` | `check_for_pre_payment` | `plan_prepayments` | `choose_optimal_strategy` | Map also lists `'END': END` but **`check_for_pre_payment` only returns `True` or `False`** — `END` branch is dead |
 
+**Advisor goal order (plan 0012):** `suggest_goal_order` asks the LLM to score the goals (fewer than 2 goals → no LLM call; any LLM error → falls back to target-year order and sets `goal_order_note`). The LLM only ranks; its output is matched back onto the original goal dicts (`_match_suggestion`: exact name → normalised name → fuzzy ≥ 0.85 → same year/nearest amount), so goal names, `funded_from`, stream and destination are never rewritten by the model. `goal_prioritization` then picks the order: preset `goal_order` (source `preset`) → in `goal_order_mode == "human"` with ≥ 2 goals, `interrupt({type: "goal_order", goals, note})` and `Command(resume=[goal keys])` (source `advisor`) → otherwise the suggestion (source `suggested`). The resumed order must be a permutation of the goal keys (`_resolve_order`); otherwise the resume is rejected with 400 and the run stays paused. Each sorted goal gets `priority_rank` (1 = funded first) and `priority_score`; the retirement goal is normalised to `goal_name == "Retirement"` (which `plan_goals` relies on). LangGraph re-runs an interrupted node from the top on resume, which is why the LLM call lives in its own node.
+
 **Prepayment step (single pass, plan 0011):** `plan_prepayments` → `plan_goals` again, **once**. `check_for_pre_payment` (`basic_calculations_nodes.py`) returns `True` only when `EMI_allocation` is set and `loan_prepayed_times == 0`. The old ₹500 interest-saved convergence loop (up to 8 passes) is gone: the engine searches the schedules itself, so re-running it on its own output would spend the same money twice (spec §14). The second `plan_goals` run recalculates goal funding after the prepayments, and `choose_optimal_strategy` drops the prepayment schedule if goals got worse.
 
 #### Loan prepayment engine (`Financial_Planning/Loan_Prepayment/`)
@@ -239,8 +244,8 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 ### 5.4 Determinism
 
 - **Topology:** Fixed `add_edge` / conditional routes above — not LLM-chosen node order.
-- **Deterministic nodes:** Age, retirement FV, education fees from pickle tables, asset buckets, liquid/fixed pools, ratios, `freed_emi_by_year`, `plan_goals`, `plan_prepayments`, `choose_optimal_strategy`, `invest_monthly_surplus`, most of `goals_future_value` / `add_goals`.
-- **Non-deterministic nodes:** `risk_appetite_assessment`, `goal_prioritization` — Azure LLM + tools, then `with_structured_output` parsing (`agentic_nodes.py`, `temperature=0` on deployment but still model variance).
+- **Deterministic nodes:** Age, retirement FV, education fees from pickle tables, asset buckets, liquid/fixed pools, ratios, `goal_prioritization` (applies the advisor's / preset / suggested order), `freed_emi_by_year`, `plan_goals`, `plan_prepayments`, `choose_optimal_strategy`, `invest_monthly_surplus`, most of `goals_future_value` / `add_goals`.
+- **Non-deterministic nodes:** `risk_appetite_assessment`, `suggest_goal_order` — Azure LLM + tools, then `with_structured_output` parsing (`agentic_nodes.py`, `temperature=0` on deployment but still model variance). On the Make plan path the advisor confirms or changes the suggested goal order, so the funding order is no longer model-chosen.
 - **Guarantee:** Order is enforced by compiled LangGraph edges, not by prompts.
 
 ### 5.5 Per-node behavior (math vs stub)
@@ -261,7 +266,8 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 | `calculate_liquid_asset_value` | `basic_calculations_nodes.py` | Yes | Sums liquid basket |
 | `calculate_fixed_assets_value` | `basic_calculations_nodes.py` | Yes | Sums fixed basket |
 | `calculate_asset_percentages_and_ratios` | `basic_calculations_nodes.py` | Yes | Liquidity ratio, flexibility, spending behavior heuristics |
-| `goal_prioritization` | `agentic_nodes.py` | LLM | Tools `calculate_priority_score`, `sort_goals_by_priority` → `PrioritizedGoals`; post-process `sip_required` @ 9% |
+| `suggest_goal_order` | `agentic_nodes.py` | LLM | Tools `calculate_priority_score`, `sort_goals_by_priority` → `PrioritizedGoals` (name, year, corpus, score); matched back onto the original goals → `suggested_goal_order`; falls back to year order on error |
+| `goal_prioritization` | `agentic_nodes.py` | Human / yes | Orders goals by preset `goal_order`, the advisor's answer to `interrupt()`, or the suggestion; normalises goals (Retirement label, `{source, amount}` funding); sets `priority_rank`, `goal_order_source`; `sip_for_goal` @ 9% |
 | `freed_emi_by_year` | `basic_calculations_nodes.py` | Yes | Natural loan amortization timeline |
 | `plan_goals` | `allocations_nodes.py` | Yes | Greedy allocation: lumpsum, freed SIP, surplus SIP to sorted goals; can set `EMI_allocation` for prepay path. Each `goal_funding` snapshot (and so `optimal_goal_allocation`) also carries display-only `ssy_projection` from `project_ssy_accounts()`: every SSY account valued at maturity via `calculate_ssy_future_value`, its planned withdrawals, and the balance left at maturity. Nothing in the workflow reads it; the deck's SSY slide does. |
 | `plan_prepayments` | `allocations_nodes.py` | Yes | Thin adapter around the deterministic loan prepayment engine (`Financial_Planning/Loan_Prepayment`, §5.3). Runs once. Returns the legacy `liability_allocation` shape plus `engine`, and `loan_prepayment_engine` |
@@ -271,7 +277,7 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 | `calculate_retirement_annuity` | `retirement_nodes.py` | Yes | Income-preservation annuity: ESOP → RSU → rental/other → FD → MF yield; table shows **only used** sources capped to amount used ("Total used"); `max_monthly_annuity` = uncapped capacity; skips when `desired_monthly_annuity` ≤ 0 |
 | `check_and_allocate_emergency_fund` | `basic_calculations_nodes.py` | **Not in graph** | Implementation exists but commented out in `workflow.py` |
 
-**Nested agent graphs (inside two nodes):** `Financial_Planning/Agent/agent.py` — small ReAct loop (`llm` ↔ `action`) used only inside `risk_appetite_assessment` and `goal_prioritization`, not exposed to CopilotKit.
+**Nested agent graphs (inside two nodes):** `Financial_Planning/Agent/agent.py` — small ReAct loop (`llm` ↔ `action`) used only inside `risk_appetite_assessment` and `suggest_goal_order`, not exposed to CopilotKit.
 
 ### 5.6 PPT generator (dashboard + standalone CLI)
 
@@ -462,7 +468,9 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 | `GET` | `/api/airtable/clients` | — | `{ clients: [{ record_id, name }] }` | `GET :8001/clients` |
 | `GET` | `/api/airtable/clients/[id]` | — | `{ record_id, client_data: {...} }` | `GET :8001/clients/{id}` |
 | `PATCH` | `/api/airtable/clients/[id]` | `{ fields: { spouse_*?, child_{1..3}_graduation_destination?, child_{1..3}_post_graduation_destination? } }` (whitelist) | `{ record_id, client_data }` | `PATCH :8001/clients/{id}` |
-| `POST` | `/api/financial-plan/run` | `{ record_id, education_targets?, overrides?: { epf_rate?, ppf_rate?, nps_rate?, mf_expected_return?, rsu_growth_rate?, desired_monthly_annuity?, retirement_age? } }` | `{ ok, summary, workflow_state }` or `{ detail }` | `POST :8001/financial-plan/run` |
+| `POST` | `/api/financial-plan/run` | `{ record_id, education_targets?, interactive_goal_order?, overrides?: { epf_rate?, ppf_rate?, nps_rate?, mf_expected_return?, rsu_growth_rate?, desired_monthly_annuity?, retirement_age? } }` | `{ ok, summary, workflow_state }`, or with `interactive_goal_order: true` `{ ok, status: "awaiting_goal_order", thread_id, goals, note }`; or `{ detail }` | `POST :8001/financial-plan/run` |
+| `POST` | `/api/financial-plan/resume` | `{ thread_id, goal_order: string[] }` (goal keys, funded first → last) | `{ ok, status: "complete", summary, workflow_state }` or `{ detail }` | `POST :8001/financial-plan/resume` |
+| `POST` | `/api/financial-plan/cancel` | `{ thread_id }` | `{ ok: true }` | `POST :8001/financial-plan/cancel` |
 | `POST` | `/api/financial-plan/ppt` | `{ workflow_state }` (from prior Make plan) | `.pptx` binary or `{ detail }` | `POST :8001/financial-plan/ppt-v2` |
 | `GET` | `/api/rsu-market-data` | — | RSU payload JSON | `GET :8001/rsu-market-data` |
 | `POST` | `/api/rsu-refresh` | optional tickers | refresh result | `POST :8001/rsu-refresh` |
@@ -484,14 +492,16 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 | `GET` | `/clients` | — | `{ clients: [...] }` |
 | `GET` | `/clients/{record_id}` | — | `{ record_id, client_data }` |
 | `PATCH` | `/clients/{record_id}` | `{ fields: { ... } }` spouse + education destination whitelist | `{ record_id, client_data }` (re-fetched after Airtable PATCH) |
-| `POST` | `/financial-plan/run` | `{ record_id, education_targets?, overrides?: PlanOverrides }` (rates → investments; `rsu_growth_rate` → `investment_details.rsu_growth_rate`; `retirement_age` / `desired_monthly_annuity` → `client_data`) | `{ ok: true, summary: {...}, workflow_state: {...} }` or HTTP error |
+| `POST` | `/financial-plan/run` | `{ record_id, education_targets?, interactive_goal_order?: bool, overrides?: PlanOverrides }` (rates → investments; `rsu_growth_rate` → `investment_details.rsu_growth_rate`; `retirement_age` / `desired_monthly_annuity` → `client_data`) | `{ ok: true, summary: {...}, workflow_state: {...} }`; with `interactive_goal_order: true` and ≥ 2 goals `{ ok: true, status: "awaiting_goal_order", thread_id, goals: [{ goal_key, goal_name, target_year, target_corpus, corpus_needed, priority_score, suggested_rank, mostly_funded }], note }`; or HTTP error |
+| `POST` | `/financial-plan/resume` | `{ thread_id, goal_order: string[] }` | Same as a completed run; 400 if the order is not a permutation of the goal keys (run stays paused); 404 if the run expired / API restarted ("Click Make plan again.") |
+| `POST` | `/financial-plan/cancel` | `{ thread_id }` | `{ ok: true }` (drops the paused run) |
 | `POST` | `/financial-plan/ppt-v2` | `{ workflow_state, format?: "pptx" \| "pdf", advisor?: { name?, designation?, email? } }` | `.pptx` (or `.pdf`; needs PowerPoint on the server) attachment or HTTP error |
 | `GET` | `/rsu-market-data` | — | parquet-derived JSON |
 | `POST` | `/rsu-refresh` | `{ tickers?: string[] }` | refresh metadata |
 | `GET` | `/rsu/market-data` | query `ticker` | legacy |
 | `POST` | `/rsu/market-data/refresh` | query `force`, `ticker` | legacy |
 
-**`summary` shape** (from `summarize_plan_state`): `client_name`, `monthly_surplus`, `risk_appetite`, `liquidity_ratio`, `liquidity_flag`, `flexibility`, `spending_behavior`, `ending_liquid_pool`, `ending_monthly_surplus`, `sorted_goals_preview`, `goal_allocation_preview` (with `funded_from_preview`; education rows include `destination` for Domestic/International badge in plan UI), `loans_exist`, `loan_prepayment_preview` (affordability, per-loan recommended strategy with first 6 payments, today's liquidity, missing inputs, advisor approval status, goal-safeguard rejection; `null` without loans), `final_unused_monthly_surplus`, `retirement_goal_preview`, `wealth_at_retirement_preview`, `annuity_preview` (when `desired_monthly_annuity` > 0), `term_insurance_requirement`, `rsu_portfolio_preview`, …
+**`summary` shape** (from `summarize_plan_state`): `client_name`, `monthly_surplus`, `risk_appetite`, `liquidity_ratio`, `liquidity_flag`, `flexibility`, `spending_behavior`, `ending_liquid_pool`, `ending_monthly_surplus`, `goal_order_source` (`advisor` / `preset` / `suggested`), `sorted_goals_preview` (rows carry `priority_rank`), `goal_allocation_preview` (with `funded_from_preview`; education rows include `destination` for Domestic/International badge in plan UI), `loans_exist`, `loan_prepayment_preview` (affordability, per-loan recommended strategy with first 6 payments, today's liquidity, missing inputs, advisor approval status, goal-safeguard rejection; `null` without loans), `final_unused_monthly_surplus`, `retirement_goal_preview`, `wealth_at_retirement_preview`, `annuity_preview` (when `desired_monthly_annuity` > 0), `term_insurance_requirement`, `rsu_portfolio_preview`, …
 
 ---
 
@@ -570,7 +580,7 @@ Set repo-root `.env` from `.env.example` (`AIRTABLE_*`, `AZURE_OPENAI_*` for cha
 | Chat agent | `curl http://localhost:8000/copilotkit/health` |
 | Runtime mode | `curl http://localhost:3000/api/copilotkit` |
 | Financial API | `curl http://localhost:8001/health` |
-| Make plan | Select client → **Make plan** → summary tables populate; Network shows `POST /api/financial-plan/run` 200 |
+| Make plan | Select client → **Make plan** → goal-order dialog opens with the AI suggestion → reorder → **Continue with this order** → summary tables populate in that order; Network shows `POST /api/financial-plan/run` 200 then `POST /api/financial-plan/resume` 200 |
 | Plan in chat | After Make plan, ask sidebar about goal funding — should reference `plan_summary` |
 | LangGraph deps on :8001 | Startup log `[financial-plan] langgraph: OK` or WARNING |
 
@@ -586,6 +596,7 @@ Set repo-root `.env` from `.env.example` (`AIRTABLE_*`, `AZURE_OPENAI_*` for cha
 | Make plan 503 | LangGraph not in backend venv | `pip install -r backend/requirements.txt` |
 | Make plan 500 | Azure missing for `agentic_nodes` | Set `AZURE_API_*` in `.env` |
 | Plan gone after refresh | No persistence | Re-run Make plan |
+| Resume 404 "Click Make plan again" | Paused run lost (API restarted / reloaded, or > 2 h idle) — paused runs live in process memory | Click Make plan again |
 | Chat cites stale allocations | Old `planResult` readable | Re-run Make plan after data change |
 
 ---
@@ -612,7 +623,8 @@ Set repo-root `.env` from `.env.example` (`AIRTABLE_*`, `AZURE_OPENAI_*` for cha
 - **No plan persistence** — results live in React memory only; no Airtable write-back.
 - **No auth** on Next or FastAPI routes; CORS `allow_origins=["*"]` on :8001.
 - **Chat agent has no financial math tools** — can hallucinate numbers if plan not generated.
-- **LLM nodes** (`risk_appetite_assessment`, `goal_prioritization`) can vary run-to-run despite `temperature=0`.
+- **LLM nodes** (`risk_appetite_assessment`, `suggest_goal_order`) can vary run-to-run despite `temperature=0`; the goal order the plan uses is confirmed by the advisor on the Make plan path.
+- **Paused plans are in memory** (`InMemorySaver` in the :8001 process): an API restart, `--reload`, or more than one worker loses them. Needs a persistent checkpointer (SQLite/Postgres) before scaling out.
 - **Emergency fund node** implemented but **removed from graph** (commented).
 - **`education_fees_calculation` returns entire `state`** (in-place mutation) — unusual LangGraph pattern.
 - **`plan_goals` conditional maps `'END': END`** but router never returns `'END'`.

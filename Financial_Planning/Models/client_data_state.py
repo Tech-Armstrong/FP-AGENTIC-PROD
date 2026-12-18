@@ -63,6 +63,12 @@ class ClientState(TypedDict):
     loan_prepayment_engine : dict             # plan 0011: full output of the deterministic prepayment engine
     optimization_score : float                # plan 0011: total economic benefit of the selected loan strategy
     selected_scenario_index : int             # plan 0011: 0 = prepayment scenario kept, -1 = no-prepayment baseline
+    # plan 0012: goal order set by the advisor (human in the loop)
+    suggested_goal_order : list               # [{goal_name, priority_score}] from the AI scoring, best first
+    goal_order_mode : str                     # "human" pauses at goal_prioritization for the advisor; else "auto"
+    goal_order : list                         # preset order of goal names (skips the pause)
+    goal_order_source : str                   # "advisor" | "preset" | "suggested"
+    goal_order_note : str                     # why the suggestion fell back to target-year order, if it did
 
 class AgentState(TypedDict):
     messages: Annotated[list[AnyMessage], add]
