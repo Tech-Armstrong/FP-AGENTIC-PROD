@@ -42,7 +42,7 @@ describe("DashboardSidebar", () => {
     await screen.findByRole("complementary", { name: /clients sidebar/i });
     expect(screen.getByRole("heading", { name: "Clients" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: /search clients/i })).toBeTruthy();
-    expect(screen.queryByAltText("Armstrong Capital")).toBeNull();
+    expect(screen.queryByAltText("Armstrong Invest")).toBeNull();
   });
 
   it("filters client list as user types", async () => {

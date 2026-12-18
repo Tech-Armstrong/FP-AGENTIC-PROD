@@ -24,7 +24,7 @@ _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 # is allowed only when the template sentence for the same key already uses it
 # ("a decision to sell", "must buy an annuity").
 BANNED = ("guarantee", "assured", "risk-free", "risk free", "will definitely", "sure to",
-          "ensure", "best fund", "buy ", "sell ")
+          "ensur", "best fund", "buy ", "sell ")  # "ensur": ensure, ensures, ensuring, ensured
 
 _FORBIDDEN_MARKUP = ("\n", "\r", "[[", "{{", "*", "#", "`")
 

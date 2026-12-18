@@ -165,50 +165,88 @@ def add_goals(state: ClientState):
     retirement_goals = state['retirement_goal']
     goals = financial_goals + education_goals + retirement_goals
 
-    # Inject post-retirement loans as loan_closure goals
+    # Loans still running at retirement become loan_closure goals (plan 0013).
+    # The client keeps paying the EMI from salary until then, so the goal is the
+    # balance LEFT at retirement, not today's outstanding amount; that balance is
+    # paid off from the goal's fund at retirement (loan_closure_at_retirement).
     client_data = state['client_data']
     client_info = client_data.get('client_data', {})
     retirement_age = int(client_info.get('retirement_age', 60))
     client_age = int(client_info.get('client_age', 35))
     today = date.today()
     retirement_year = today.year + (retirement_age - client_age)
+    months_to_retirement = max(0, (retirement_age - client_age) * 12)
+    payoff_date = _add_months(today, months_to_retirement)
     liabilities = client_data.get('liabilities', [])
 
     loan_closure_goals = []
-    for loan in liabilities:
-        P = float(loan.get('outstanding_balance', 0))
-        rate = float(loan.get('interest_rate', 0))
-        EMI = float(loan.get('emi_amount', 0))
+    closures = []
+    for index, loan in enumerate(liabilities):
+        if not isinstance(loan, dict):
+            continue
+        P = float(loan.get('outstanding_balance', 0) or 0)
+        rate = float(loan.get('interest_rate', 0) or 0)
+        EMI = float(loan.get('emi_amount', 0) or 0)
         r = rate / 12.0
         if P <= 0 or EMI <= 0:
             continue
         loan_months = remaining_tenure(P, r, EMI)
         if loan_months == float('inf') or loan_months == 'inf':
             continue
-        close_date = _add_months(today, int(loan_months))
-        if close_date.year > retirement_year:
-            loan_score = _score_loan_for_goal(loan, client_data)
-            loan_closure_goals.append({
-                'goal_name': f"Loan Closure: {loan.get('type', 'Loan')}",
-                'target_year': retirement_year,
-                'corpus_needed': P,
-                'corpus_gap': P,
-                'target_corpus': P,
-                'capital_required_at_target_year': P,
-                'future_value_of_saved_amount': 0.0,
-                'goal_type': 'loan_closure',
-                'loan_ref': loan,
-                'weight': loan_score,
-                'funded': False,
-                'funded_from': []
-            })
+        if loan_months <= months_to_retirement:
+            continue  # paid off by its own EMIs before retirement
+        balance = _balance_after(P, r, EMI, months_to_retirement)
+        if balance < 1:
+            continue
+        emis_left = loan_months - months_to_retirement
+        closure = {
+            'loan_index': index,
+            'loan_type': loan.get('type', 'Loan'),
+            'outstanding_today': round(P, 2),
+            'balance_at_retirement': round(balance, 2),
+            'payoff_date': payoff_date.isoformat(),
+            'payoff_year': payoff_date.year,
+            'emis_left': round(emis_left, 1),
+            'interest_saved': round(max(0.0, EMI * emis_left - balance), 2),
+            'baseline_close_date': _add_months(today, int(loan_months)).isoformat(),
+        }
+        closures.append(closure)
+        loan_closure_goals.append({
+            'goal_name': f"Loan Closure: {loan.get('type', 'Loan')}",
+            'target_year': retirement_year,
+            'corpus_needed': closure['balance_at_retirement'],
+            'corpus_gap': closure['balance_at_retirement'],
+            'target_corpus': closure['balance_at_retirement'],
+            'capital_required_at_target_year': closure['balance_at_retirement'],
+            'future_value_of_saved_amount': 0.0,
+            'goal_type': 'loan_closure',
+            'loan_ref': loan,
+            'loan_closure': closure,
+            'weight': _score_loan_for_goal(loan, client_data),
+            'funded': False,
+            'funded_from': []
+        })
 
     if loan_closure_goals:
         print(f"Injecting {len(loan_closure_goals)} post-retirement loan closure goal(s): "
-              f"{[g['goal_name'] for g in loan_closure_goals]}\n")
+              + ", ".join(f"{g['goal_name']} (₹{g['corpus_needed']:,.0f} left at retirement)"
+                          for g in loan_closure_goals) + "\n")
 
     goals = goals + loan_closure_goals
 
     print(f"goals: {goals}\n")
     print("--------------------------"*6)
-    return {'goals': goals}
+    return {'goals': goals, 'loan_closure_at_retirement': closures}
+
+
+def _balance_after(P: float, r: float, EMI: float, months: int) -> float:
+    """Reducing-balance loan: what is still owed after `months` EMIs (never below 0).
+
+    r is the monthly rate. Closed form P(1+r)^m - EMI((1+r)^m - 1)/r, or P - EMI*m at 0%.
+    """
+    if months <= 0:
+        return max(0.0, P)
+    if r == 0:
+        return max(0.0, P - EMI * months)
+    growth = (1 + r) ** months
+    return max(0.0, P * growth - EMI * (growth - 1) / r)

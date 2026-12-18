@@ -68,6 +68,12 @@ def test_banned_phrases_fail(phrase):
     assert ok(f"Returns are {phrase} at 25%.").startswith("banned phrase")
 
 
+@pytest.mark.parametrize("word", ["ensure", "ensures", "ensuring", "Ensured"])
+def test_every_form_of_ensure_fails(word):
+    """The model wrote "ensuring no EMI extends into retirement" (plan 0013 live run)."""
+    assert ok(f"Income is ₹3.2 L, {word} SIPs at 25%.").startswith("banned phrase")
+
+
 def test_banned_phrase_allowed_when_template_uses_it():
     template = "60% can be taken as a lump sum at maturity; 40% must buy an annuity."
     facts = {"template": {"nps_comment": template}}

@@ -362,6 +362,8 @@ def _build_loan_prepayment_preview(state: dict) -> dict | None:
     audit = engine.get("audit") or {}
     today = engine.get("liquidity_today") or {}
 
+    closures = [c for c in state.get("loan_closure_at_retirement") or [] if isinstance(c, dict)]
+    used: set[int] = set()
     loans = []
     for p in engine.get("per_loan") or []:
         if not isinstance(p, dict):
@@ -401,6 +403,23 @@ def _build_loan_prepayment_preview(state: dict) -> dict | None:
                     "payments": [],
                 }
             )
+        # Plan 0013: a loan still running at retirement is paid off then from its loan-closure goal.
+        kind = str(p.get("type") or "").strip().lower()
+        closure = next(
+            (c for c in closures if str(c.get("loan_type") or "").strip().lower() == kind and id(c) not in used),
+            None,
+        )
+        if closure is not None:
+            used.add(id(closure))
+        row["closure_at_retirement"] = (
+            {
+                "date": closure.get("payoff_date"),
+                "amount": closure.get("balance_at_retirement"),
+                "interest_saved": closure.get("interest_saved"),
+            }
+            if closure
+            else None
+        )
         loans.append(row)
 
     preview = {

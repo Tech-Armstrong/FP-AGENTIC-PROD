@@ -18,7 +18,7 @@ Good rewriting:
 - A count may be written as a word ("three deposits") or a digit only if that count is in the facts.
 - Length: each section gives `max_chars` for every key. Stay under it — count before you answer. The slide has a fixed text box and a longer sentence is discarded. When in doubt, cut words, never figures.
 - Plain text only: no markdown, bullets, headings, line breaks or exclamation marks.
-- Never promise an outcome: no guaranteed, assured, risk-free, ensures, will definitely, sure to. Every future figure is a projection: write "is projected to", "grows to", "on these assumptions" — never "will grow" or "will be" for a future amount.
+- Never promise an outcome: no guaranteed, assured, risk-free, ensure / ensures / ensuring, will definitely, sure to. Every future figure is a projection: write "is projected to", "grows to", "on these assumptions" — never "will grow" or "will be" for a future amount.
 - Never recommend a fund, stock, insurer or product, and never tell the client to buy or sell anything unless the template already says so.
 - Say nothing the facts do not support. Add no new analysis, advice or opinion.
 

@@ -35,7 +35,7 @@ const ibmPlexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Armstrong Capital — Client Dashboard",
+  title: "Armstrong Invest — Client Dashboard",
   description:
     "Financial planning dashboard with AI-assisted client insights",
 };

@@ -239,6 +239,7 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 - **Output keys:** `ranking`, `affordability`, `per_loan[]` (`priority`, `rate_vs_return`, `strategy`, `treatment`, `reason`, `schedule`, `outcome`, `liquidity`, `comparison`, `high_stress`), `freed_timeline`, `totals`, `liquidity_today`, `goals` (`before` / `after`, filled by `choose_optimal_strategy`), `goal_safeguard_rejection`, `review`, `audit` (`assumptions`, `data_sources`, `missing_inputs`, `limitations`, `advisor_approval_status`).
 - **Where it lands in state:** `loan_prepayment_engine` (new `ClientState` key) and `liability_allocation[i]['engine']` / `optimal_loan_allocation['engine']`. The legacy `per_loan` keys are kept (`loan_score` is now 0–100; `avg_monthly_extra_applied` is always 0) and `strategy`, `treatment`, `revised_emi`, `prepayment_schedule`, `future_prepayments_total`, `status`, `reason` are added. `optimization_score` (total economic benefit) and `selected_scenario_index` (0 = prepayment kept, −1 = baseline) are now `ClientState` keys.
 - **Optional liability keys** (not in Airtable yet; defaults are flagged in `audit.missing_inputs`): `prepayment_treatment` (`reduce_tenure` / `reduce_emi` / `either`), `min_prepayment_amount`, `max_prepayments_per_year`. `is_under_penalty_period` + `time_left_to_come_out_of_penalty_period(months)` set the earliest permitted payment month.
+- **Loan-closure goals** (plan 0013) are separate from the engine: `add_goals` sizes them at the balance left at retirement and that balance is paid off at retirement from the goal's fund. The engine still ignores them (K1); when it does prepay, the goal is still sized for no prepayment.
 - **Freed EMIs** go to `freed_timeline` → `plan_goals` (goals first); they no longer cascade into the next loan.
 
 ### 5.4 Determinism
@@ -259,7 +260,7 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 | `education_fees_calculation` | `child_education_nodes.py` | Yes (lookup) | Fees from **pickle defaults** (`College_Fees_Scrapper/*.pkl`) or hardcoded fallbacks (₹10L UG / ₹12L PG) — **not** live `education_fees_scrapper.py` in this graph |
 | `calculate_education_funding` | `child_education_nodes.py` | Yes | Uses user-entered target corpus as `future_cost` when provided (no inflation); otherwise FV education costs from lookup @ 6%, SSY/scheme usage, SIP gaps per child goal |
 | `goals_future_value` | `goal_consolidation_nodes.py` | Yes | Saved amount @ 9%, capital @ 6% inflation; surplus cascade between goals |
-| `add_goals` | `goal_consolidation_nodes.py` | Yes | Merges financial + education + retirement goals; may inject post-retirement loan-closure goals |
+| `add_goals` | `goal_consolidation_nodes.py` | Yes | Merges financial + education + retirement goals. A loan still running at retirement (remaining tenure at the current EMI > months to retirement) becomes a `Loan Closure: <type>` goal due in the retirement year for the **balance left at retirement** (amortised, plan 0013), not today's outstanding; the payoff is recorded in `loan_closure_at_retirement` (`balance_at_retirement`, `payoff_date`, `emis_left`, `interest_saved`) and shown on the deck's loan slide and in `loan_prepayment_preview[].closure_at_retirement` |
 | `update_ulip_current_values` | `basic_calculations_nodes.py` | Yes | ULIP XIRR bisection, opportunity-cost vs equity/BAF benchmarks |
 | `asset_basket_classification` | `basic_calculations_nodes.py` | Yes | Tags assets liquid / fixed / retirement with IDs |
 | `risk_appetite_assessment` | `agentic_nodes.py` | LLM | `Agent` + `risk_analysis` tool → structured `RiskSchema` |
@@ -286,7 +287,7 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 
 #### LLM commentary (optional, plan 0008)
 
-- **Switch:** `DECK_COMMENTARY_MODE=template` (default; deterministic f-strings in `adapter.py`) or `llm`. Per request: `POST /financial-plan/ppt-v2` body `"commentary": "template" | "llm"` (invalid → 400). CLI: `python -m Financial_Planning.PPTX_Migration.deck state.json -o out --commentary llm` (the CLI loads the repo-root `.env`).
+- **Switch:** `DECK_COMMENTARY_MODE=llm` (default; each sentence the model writes must pass `commentary/guard.py`, otherwise the template sentence is kept; the whole deck falls back to template text on timeout/error) or `template` (deterministic f-strings in `adapter.py`, no LLM calls). Per request: `POST /financial-plan/ppt-v2` body `"commentary": "template" | "llm"` (invalid → 400). CLI: `python -m Financial_Planning.PPTX_Migration.deck state.json -o out --commentary llm` (the CLI loads the repo-root `.env`).
 - **What changes:** only the 21 commentary sentences (e.g. `cashflow_comment`, `loan[i].comment`, `retirement_summary_1`). **Figures are never LLM-generated** — `adapter.py` is unchanged and still computes and formats every number; in `llm` mode its sentences become the fallback.
 - **How:** `Financial_Planning/PPTX_Migration/commentary/` — `rewrite.py` builds per-section facts (`sections.py`: the adapter function's own formatted output + the template sentence), makes **one** `deepagents` call per deck (`agent.py`, Azure `AZURE_API_*`, `StateBackend`, structured output), retries once for sections with missing keys, then `guard.py` checks every sentence: each ₹ / % / number must appear in that key's own facts (a row sees only its own row), length ≤ 1.3× the template, no markup, no promise words (`BANNED`). Any failure keeps the template sentence for that key; the deck always builds.
 - **Skills:** `commentary/skills/<section>/SKILL.md`, one per section (cashflow-health, asset-allocation, loans, goals-funding, protection, fixed-deposits, education, marriage, ssy, retirement, pf-ppf-nps, other-goals), translated from the adapter's sentence branches; the agent reads only those the deck needs. `house-style/SKILL.md` applies to every key and is injected into the system prompt rather than read on demand (live runs showed the agent skipping it and copying templates). Tone fixes are Markdown edits, not code.
@@ -449,7 +450,7 @@ Airtable record
 | `NEXT_PUBLIC_LANGGRAPH_AGENT_ID` | CopilotKit | Must match `dashboard_agent` |
 | `FASTAPI_BASE_URL`, `FASTAPI_PORT` | Dashboard + proxies | Default `8001` |
 | `AIRTABLE_BASE_ID`, `AIRTABLE_TABLE`, `AIRTABLE_TOKEN` | Client data | Airtable PAT |
-| `DECK_COMMENTARY_MODE` | Download PPT | `template` (default) or `llm` — LLM-written deck commentary via deepagents (§5.6); uses `AZURE_API_*` |
+| `DECK_COMMENTARY_MODE` | Download PPT | `llm` (default) — LLM-written deck commentary via deepagents (§5.6), uses `AZURE_API_*`; or `template` (no LLM) |
 | `DECK_COMMENTARY_TIMEOUT` | Download PPT, `llm` mode | Seconds for the whole commentary step incl. one retry; default `90`, then template fallback |
 | `NODE_ENV=production` | `next build` | Standard Next |
 

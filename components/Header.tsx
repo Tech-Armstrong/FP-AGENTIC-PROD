@@ -10,10 +10,10 @@ export function Header() {
         <div className="flex min-w-0 items-center gap-5">
           <div className="shrink-0 rounded-[length:var(--radius-control)] bg-surface">
             <Image
-              src="/armstrong-capital-logo.png"
-              alt="Armstrong Capital"
-              width={480}
-              height={120}
+              src="/armstrong-invest-logo.png"
+              alt="Armstrong Invest"
+              width={1200}
+              height={219}
               className="h-16 w-auto max-w-[min(400px,48vw)] object-contain object-left sm:h-[4.5rem]"
               priority
             />

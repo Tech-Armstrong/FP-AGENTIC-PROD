@@ -587,10 +587,29 @@ def _prepayment_schedule_text(payments):
     return text
 
 
+def _loan_closure(fs, index, kind):
+    """The plan-0013 payoff at retirement for this loan, or None.
+
+    Matched on the liability's position, falling back to its type."""
+    closures = [c for c in fs.get("loan_closure_at_retirement") or [] if isinstance(c, dict)]
+    same = lambda c: str(c.get("loan_type") or "").strip().lower() == kind.lower()
+    return (next((c for c in closures if c.get("loan_index") == index and same(c)), None)
+            or next((c for c in closures if same(c)), None))
+
+
+def _months_text(months):
+    months = int(round(months))
+    if months >= 12 and months % 12 == 0:
+        years = months // 12
+        return f"{years} year{'s' if years != 1 else ''}"
+    return f"{months} month{'s' if months != 1 else ''}"
+
+
 def _loans(fs, review_on):
     plans = (fs.get("optimal_loan_allocation") or {}).get("per_loan") or []
     rows = []
-    for i, l in enumerate(x for x in fs.get("liabilities") or [] if isinstance(x, dict)):
+    loans = [(pos, l) for pos, l in enumerate(fs.get("liabilities") or []) if isinstance(l, dict)]
+    for i, (pos, l) in enumerate(loans):
         kind = str(l.get("type") or "Loan").strip()
         plan = next((p for p in plans if str(p.get("type")) == kind), plans[i] if i < len(plans) else {})
         outstanding, emi = _number(l.get("outstanding_balance")), _number(l.get("emi_amount"))
@@ -640,8 +659,33 @@ def _loans(fs, review_on):
                               f"{new_close} instead of {close}, saving {_money(saved)} of interest.")
         else:
             row["comment"] = f"No prepayment is planned; the loan runs to {close or 'term'} on the current EMI."
+        closure = _loan_closure(fs, pos, kind)
+        if closure:
+            _apply_retirement_payoff(row, plan, engine_plan, closure)
         rows.append(row)
     return rows
+
+
+def _apply_retirement_payoff(row, plan, engine_plan, closure):
+    """A loan still running at retirement is paid off then from its loan-closure goal (plan 0013)."""
+    owed = _number(closure.get("balance_at_retirement"))
+    when = _month_year(closure.get("payoff_date"))
+    prepaying = engine_plan and (plan.get("strategy") or "no_extra_payment") != "no_extra_payment" \
+        and row.get("prepayment_schedule", "Nil") != "Nil"
+    if prepaying or (not engine_plan and row.get("prepay_amount") != "Nil"):
+        row["comment"] += " Any balance left at retirement is paid off from the loan-closure fund."
+        return
+    row["new_closing_year"] = str(closure.get("payoff_year") or row["new_closing_year"])
+    row["prepay_amount"] = f"{_rupees(owed)} in {when}"
+    saved = _number(closure.get("interest_saved"))
+    row["interest_saved"] = _rupees(saved) if saved >= 1 else "Nil"
+    left = _number(closure.get("emis_left"))
+    row["years_saved"] = _months_text(left) if left >= 0.5 else "None"
+    reason = _NO_PREPAY_REASONS.get(str(plan.get("reason") or ""), "no safe surplus after reserves") \
+        if engine_plan else None
+    lead = f"No prepayment is recommended now ({reason}). " if reason else ""
+    row["comment"] = (f"{lead}The {_money(owed)} still owed in {when}, when you retire, is paid off "
+                      f"from the loan-closure fund, so no EMI runs into retirement.")
 
 
 # ----------------------------------------------------- slides 10 - 14
@@ -1310,6 +1354,13 @@ def _misc_goals(fs, review_on):
         while len(sources) < slots:
             sources.append({"label": "", "terms": "", "value": ""})
         margin = reached - target
+        comment = "Fund this goal only from its own instalments, so the education and retirement pots stay intact."
+        if str(g.get("goal_name") or "").strip().lower().startswith("loan closure"):
+            loan = re.sub(r"^loan closure:\s*", "", str(g.get("goal_name")), flags=re.I).strip() or "loan"
+            if "loan" not in loan.lower():
+                loan += " loan"
+            comment = (f"Pays off the {_money(target)} still owed on the {loan.lower()} when you retire in "
+                       f"{year}, so no EMI runs into retirement.")
         rows.append({
             "name": _display_goal_name(g.get("goal_name")), "year": str(year or ""),
             "cost_today": _money(today) if today else DASH,
@@ -1319,7 +1370,7 @@ def _misc_goals(fs, review_on):
             "sources": sources, "corpus": _money(reached),
             "margin": (f"{_money(margin)} clear of the target" if margin >= 0 else f"{_money(-margin)} short of the target"),
             "redirect_label": f"From {year} the instalment redirects to", "redirect_to": "Retirement corpus",
-            "comment": "Fund this goal only from its own instalments, so the education and retirement pots stay intact.",
+            "comment": comment,
         })
     return {"goals": rows}
 

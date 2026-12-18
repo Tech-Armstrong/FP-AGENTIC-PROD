@@ -66,10 +66,11 @@ def build_deck(final_state: dict, pdf: bool = True, advisor: dict | None = None,
 
     Strict: a token left without a value is an error, never a [[token]] in a
     client deck. advisor is {name, designation, email} for the contact slide.
-    commentary is "template" or "llm"; None reads DECK_COMMENTARY_MODE
-    (default "template").
+    commentary is "llm" or "template"; None reads DECK_COMMENTARY_MODE
+    (default "llm"; any sentence the model cannot write safely falls back to
+    the template's).
     """
-    mode = (commentary or os.getenv("DECK_COMMENTARY_MODE") or "template").strip().lower()
+    mode = (commentary or os.getenv("DECK_COMMENTARY_MODE") or "llm").strip().lower()
     if mode not in COMMENTARY_MODES:
         raise ValueError(f"commentary must be one of {', '.join(COMMENTARY_MODES)}, got {mode!r}")
     if not POPULATOR.is_file():
@@ -114,7 +115,7 @@ def main(argv=None):
     parser.add_argument("-o", "--out", type=Path, default=Path("deck_out"))
     parser.add_argument("--no-pdf", action="store_true", help="write only the PPTX")
     parser.add_argument("--commentary", choices=COMMENTARY_MODES, default=None,
-                        help="template (default) or llm; overrides DECK_COMMENTARY_MODE")
+                        help="llm (default) or template; overrides DECK_COMMENTARY_MODE")
     args = parser.parse_args(argv)
 
     # The servers load the repo-root .env at startup; the CLI must too, or

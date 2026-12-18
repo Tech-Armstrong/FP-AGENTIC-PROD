@@ -99,6 +99,12 @@ export type PlanSummary = {
       revised_emi?: number | null;
       reason?: string | null;
       rejected_strategy?: string | null;
+      /** Plan 0013: balance left at retirement, paid off then from the loan-closure goal. */
+      closure_at_retirement?: {
+        date?: string | null;
+        amount?: number | null;
+        interest_saved?: number | null;
+      } | null;
       payments?: {
         date?: string | null;
         amount?: number | null;
@@ -1056,7 +1062,7 @@ export function FinancialPlanPanel({
               Financial Plan Generator
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Strategizing wealth, maximizing opportunities · Armstrong workflow
+              Research that empowers · Armstrong workflow
             </p>
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-[0.72rem] font-medium text-slate-600 dark:text-slate-400">
@@ -1478,12 +1484,19 @@ export function FinancialPlanPanel({
                                         : `first ${fmtInr(l.payments?.[0]?.amount)} on ${l.payments?.[0]?.date ?? "—"}`}
                                     </span>
                                   ) : null}
+                                  {l.closure_at_retirement?.amount ? (
+                                    <span className="block text-[0.75rem] text-slate-500 dark:text-slate-400">
+                                      {`${fmtInr(l.closure_at_retirement.amount)} at retirement (${l.closure_at_retirement.date ?? "—"})`}
+                                    </span>
+                                  ) : null}
                                 </td>
                                 <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
                                   {l.interest_saved ? fmtInr(l.interest_saved) : "Nil"}
                                 </td>
                                 <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300">
-                                  {l.new_close_date ?? "—"}
+                                  {l.closure_at_retirement?.amount && !l.total_prepaid
+                                    ? l.closure_at_retirement.date ?? "—"
+                                    : l.new_close_date ?? "—"}
                                 </td>
                                 <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
                                   {fmtInr(l.revised_emi)}

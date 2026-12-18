@@ -22,11 +22,11 @@ function renderHeader() {
 }
 
 describe("Header", () => {
-  it("renders Armstrong Capital logo with correct alt text", () => {
+  it("renders Armstrong Invest logo with correct alt text", () => {
     renderHeader();
-    const logo = screen.getByAltText("Armstrong Capital");
+    const logo = screen.getByAltText("Armstrong Invest");
     expect(logo).toBeTruthy();
-    expect(logo.getAttribute("src")).toContain("armstrong-capital-logo");
+    expect(logo.getAttribute("src")).toContain("armstrong-invest-logo");
   });
 
   it("renders theme toggle", () => {

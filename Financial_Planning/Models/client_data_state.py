@@ -61,6 +61,7 @@ class ClientState(TypedDict):
     wealth_at_retirement: dict
     retirement_annuity: dict
     loan_prepayment_engine : dict             # plan 0011: full output of the deterministic prepayment engine
+    loan_closure_at_retirement : list         # plan 0013: balance left at retirement, paid off from the loan-closure goal
     optimization_score : float                # plan 0011: total economic benefit of the selected loan strategy
     selected_scenario_index : int             # plan 0011: 0 = prepayment scenario kept, -1 = no-prepayment baseline
     # plan 0012: goal order set by the advisor (human in the loop)
