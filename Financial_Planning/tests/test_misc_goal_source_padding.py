@@ -42,8 +42,8 @@ def test_sources_fill_the_stencil(n, rows):
     assert all(s == {"label": "", "terms": "", "value": ""} for s in sources[n:])  # padding blank
 
 
-def test_three_sources_render_on_wide_stencil_without_missing_tokens():
-    """The exact failure: three sources -> goal4 prefix -> src4 must exist."""
+@pytest.fixture
+def populate():
     import importlib.util
     from pathlib import Path
 
@@ -56,6 +56,18 @@ def test_three_sources_render_on_wide_stencil_without_missing_tokens():
         spec.loader.exec_module(populate)
     finally:
         sys.path.remove(str(pkg))
+    return populate
+
+
+def test_empty_sip_and_freed_tables_are_omitted(populate):
+    pages = populate.plan_slides(15, {"sip": [], "freed": []}, {}, {}, {})
+    assert {13, 14}.issubset(p["src"] for p in pages if p["dropped"])
+    pages = populate.plan_slides(15, {"sip": [{}], "freed": [{}]}, {}, {}, {})
+    assert not any(p["dropped"] for p in pages if p["src"] in (13, 14))
+
+
+def test_three_sources_render_on_wide_stencil_without_missing_tokens(populate):
+    """The exact failure: three sources -> goal4 prefix -> src4 must exist."""
     tokens = populate.goal_tokens("goal4", {"name": "Vacation", "sources": goal_rows(3)})
     for f in ("label", "terms", "value"):
         assert f"goal4_src4_{f}" in tokens

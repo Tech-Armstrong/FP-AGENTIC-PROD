@@ -58,6 +58,15 @@ def household(**overrides):
     return base
 
 
+def test_net_and_legacy_surplus_produce_same_prepayments():
+    legacy = household()
+    net = legacy["ending_monthly_surplus"] - legacy["liabilities"][0]["emi_amount"]
+    result = run_prepayment_engine(household(ending_monthly_surplus=net, surplus_after_emis=True))
+    reference = run_prepayment_engine(legacy)
+    assert result["per_loan"] == reference["per_loan"]
+    assert result["freed_timeline"] == reference["freed_timeline"]
+
+
 def payments_of(per_loan):
     return [e for e in per_loan["schedule"] if e["amount"] > 0]
 

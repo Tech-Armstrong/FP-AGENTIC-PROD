@@ -239,9 +239,9 @@ MANIFEST = (Path(__file__).resolve().parents[2] / "FP-PPT-AI-NEW"
             / "placeholder_template_package" / "pptx_template_tokens.json")
 
 
-# Values read only by a chart, not printed as text (GRAPHIC_INPUTS in
-# populate_pptx.py).
-GRAPHIC_INPUTS = frozenset({"health_score", "corpus_with_plan"})
+# Values read only by a chart, not printed as text (graphics() in
+# pptx_graphics.py).
+GRAPHIC_INPUTS = frozenset({"health_score", "corpus_with_plan", "prepayment_pct"})
 
 
 @lru_cache(maxsize=1)

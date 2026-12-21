@@ -26,7 +26,7 @@ describe("buildEducationPlanningBlocks", () => {
     expect(blocks[0].ug.duration).toBe(5);
     expect(blocks[0].ug.startYear).toBe(UG_START);
     expect(blocks[0].ug.endYear).toBe(UG_START + 5);
-    expect(blocks[0].ug.targetYear).toBe(UG_START + 5);
+    expect(blocks[0].ug.targetYear).toBe(UG_START);
     expect(blocks[0].hasPg).toBe(true);
     expect(blocks[0].pg?.duration).toBe(3);
     expect(blocks[0].pg?.startYear).toBe(UG_START + 5);

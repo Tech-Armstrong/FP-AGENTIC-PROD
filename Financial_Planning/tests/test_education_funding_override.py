@@ -35,6 +35,12 @@ def _base_state(*, user_ug_target: float | None = None):
     }
 
 
+def test_duration_override_for_known_course_and_invalid_fallback():
+    from Financial_Planning.education_target_years import resolve_duration
+    assert resolve_duration("MBBS", 6) == 6
+    assert resolve_duration("MBBS", 99) == 5
+
+
 def test_user_target_corpus_used_as_future_cost_without_inflation():
     override = 5_000_000.0
     state = _base_state(user_ug_target=override)
@@ -55,3 +61,13 @@ def test_missing_user_target_still_inflates_from_lookup_cost():
     expected = 1_000_000 * (1.06 ** years)
     assert ug_goals[0]["future_cost"] == round(expected, 2)
     assert ug_goals[0]["future_cost"] != 5_000_000
+
+
+def test_education_tolerance_preserves_unfunded_fees():
+    state = _base_state(user_ug_target=100000)
+    child = state["client_data"]["education_planning"][0]
+    child["dob"] = f"{date.today().year - 18}-01-01"
+    state["client_data"]["client_data"]["children"][0]["child_dob"] = child["dob"]
+    child["fund_allocated_for_graduation"] = 90000
+    result = calculate_education_funding(state)
+    assert result["children_education_planning"][0]["corpus_gap"] == 10000

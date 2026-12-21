@@ -181,3 +181,42 @@ def test_every_skill_file_exists_and_is_named_for_its_folder():
     assert {s.skill for s in SECTIONS} | {"house-style"} == set(skills)
     for name, text in skills.items():
         assert text.startswith("---\n") and f"\nname: {name}\n" in text and "\ndescription: " in text
+
+
+def test_ai_cannot_reinterpret_calculated_retirement_and_payoff_statements(fake):
+    state = {**STATE, "loan_closure_at_retirement": [{"loan_index": 0}],
+             "retirement_annuity": {"desired_monthly_annuity": 50000,
+                                    "achievable_monthly_annuity": 50000, "max_monthly_annuity": 60000}}
+    values = {"loan": [{"comment": "The retirement payoff is short."}],
+              "goals": [{"name": "Loan Closure: Home loan", "comment": "Unfunded."}],
+              "retirement_summary_1": "Expenses determine the required corpus.",
+              "retirement_summary_2": "The monthly income target is separate.",
+              "annuity_comment": "Projected income covers the target."}
+    new, report = rw.rewrite(values, state, REVIEW)
+    assert new == values
+    assert not fake.requests
+    assert set(report["fallback"].values()) == {"calculated plan statement"}
+
+
+def test_preserve_conditions_and_skip_empty_slides(fake, values, monkeypatch):
+    from Financial_Planning.PPTX_Migration.commentary import sections
+    monkeypatch.setattr(sections, "_section_output", lambda *args: {})
+    sensitive = dict(freed_cashflow_comment="The projected corpus excludes optional increases.",
+                     ladder_comment="The final SIP includes optional increases.",
+                     protection_intro="Check the cover gap.", retirement_section_intro="Review the target.",
+                     investment_allocation_comment="A gap remains.", cashflow_comment="Commitments exceed income.",
+                     health_summary="A deficit remains.")
+    values.update(sensitive, freed=[{"year": "2030"}], assets={}, allocation_comment="No assets.")
+    fake.reply = dict.fromkeys(sensitive, "Everything is fully funded.")
+    result, report = rw.rewrite(values, STATE, REVIEW)
+    for key, text in sensitive.items():
+        assert result[key] == text
+        assert report["fallback"][key] == "calculated plan statement"
+    assert "allocation_comment" not in report["fallback"]
+
+
+def test_block_unsubstantiated_claims():
+    from Financial_Planning.PPTX_Migration.commentary.guard import check
+
+    for text in ("Maturity is tax-free.", "There is no market risk."):
+        assert check(text, {}, "Projected growth.") is not None

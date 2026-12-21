@@ -31,6 +31,8 @@ HOUSE_STYLE = "house-style"
 SYSTEM_PROMPT_HEAD = (
     "You write short commentary sentences for slides in a client's financial plan. "
     "For each section in the request, read that section's skill before writing its keys. "
+    "Preserve shortfalls, optional amounts and conditions. Never infer funding sources, "
+    "tax treatment, adequate cover, certain returns or affordability. Stay within max_chars for each key. "
     "Use only that section's facts. Copy every figure exactly as written there; never calculate, "
     "round or convert a number. Return one item per key requested, nothing else.\n\n"
 )
@@ -67,7 +69,7 @@ def _model():
         azure_deployment=os.getenv("AZURE_DEPLOYMENT_NAME", "gpt-4o"),
         temperature=0.2,
         timeout=45,
-        max_retries=2,
+        max_retries=4,
     )
 
 

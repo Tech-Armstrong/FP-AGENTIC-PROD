@@ -869,6 +869,10 @@ def run_financial_plan(req: FinancialPlanRequest):
             if t.pg_target_amount is not None:
                 row["user_target_corpus_post_graduation"] = float(t.pg_target_amount)
     client_payload = apply_plan_overrides(client_payload, req.overrides)
+    # Airtable converts blanks to zero. Require an explicit expense figure
+    # before projecting a lifetime of zero spending.
+    if fields.get("current_monthly_expsenses") in (None, "", "NA"):
+        raise HTTPException(status_code=422, detail="Enter monthly household expenses excluding EMIs before making a plan.")
     try:
         if req.interactive_goal_order:
             # {"status": "awaiting_goal_order", "thread_id", "goals"} -> POST /financial-plan/resume

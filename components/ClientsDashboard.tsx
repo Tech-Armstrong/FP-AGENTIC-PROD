@@ -1042,10 +1042,11 @@ export function ClientsDashboard() {
   const expenses   = fs?.monthly_expenses_excl_emis ?? 0;
   const vacation   = (fs?.annual_vacation_expenses ?? 0) / 12;
   const misc       = fs?.miscellaneous_kids_education_expenses_monthly ?? 0;
-  // TODO(F2-followup): surplus excludes EMIs — revisit when defining "true investable surplus"
-  const surplus    = salary + otherInc - expenses - vacation - misc;
+  const emis = (detail?.client_data?.liabilities ?? []).reduce((sum, loan) => sum + (loan.emi_amount ?? 0), 0);
+  const existingSips = (inv?.mutual_funds ?? []).reduce((sum, fund) => sum + (fund.sip_amount ?? 0), 0);
+  const surplus = salary + otherInc - expenses - vacation - misc - emis - existingSips;
   const totalIncome = salary + otherInc;
-  const savingsRate = totalIncome > 0 ? (surplus / totalIncome * 100) : 0;
+  const savingsRate = totalIncome > 0 ? ((surplus + existingSips) / totalIncome * 100) : 0;
 
   // ── Chart slices ───────────────────────────────────────────────────────────
   const detailedSlices = [

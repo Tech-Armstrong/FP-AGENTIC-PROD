@@ -10,6 +10,7 @@ from typing import Any
 
 UG_START_AGE = 18
 DEFAULT_UG_DURATION = 4
+MAX_COURSE_YEARS = 12  # One course, mirrored in lib/educationTargetYear.ts.
 
 # Normalized course key -> years (UG + PG). Edit durations here only.
 COURSE_DURATION: dict[str, int] = {
@@ -52,7 +53,7 @@ def _positive_airtable_duration(value: Any) -> int | None:
     if _is_empty_duration(value):
         return None
     parsed = parse_duration(value, 0)
-    return parsed if parsed > 0 else None
+    return parsed if 0 < parsed <= MAX_COURSE_YEARS else None
 
 
 def resolve_duration(
@@ -60,7 +61,7 @@ def resolve_duration(
     airtable_other_duration: Any,
     default: int = DEFAULT_UG_DURATION,
 ) -> int:
-    """Airtable duration (if positive) overrides map; else stream map; 'Other' -> field or default."""
+    """Airtable duration (within bounds) overrides map; else stream map; 'Other' -> field or default."""
     key = normalize_course(course_value)
     if key == "NA":
         return 0

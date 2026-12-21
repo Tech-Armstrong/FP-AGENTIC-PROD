@@ -81,6 +81,8 @@ def epf_future_value(cur_val, m_contrib, r, years_left):
 def ppf_future_value(cur_val, annual_c, r, n):
     if n <= 0:
         return cur_val
+    if r == 0:
+        return round(cur_val + annual_c * n, 2)
     fv_c   = annual_c * (((1 + r) ** n - 1) / r) * (1 + r)            # start-of-year flow
     fv_cur = cur_val * (1 + r) ** n
     return round(fv_cur + fv_c, 2)
@@ -89,6 +91,8 @@ def nps_future_value(cur_val, m_contrib, r_annual, months_left):
     if months_left <= 0:
         return cur_val
     r_m = r_annual / 12
+    if r_m == 0:
+        return round(cur_val + m_contrib * months_left, 2)
     fv_c   = m_contrib * (((1 + r_m) ** months_left - 1) / r_m) * (1 + r_m)
     fv_cur = cur_val * (1 + r_m) ** months_left
     return round(fv_cur + fv_c, 2)
@@ -141,7 +145,7 @@ def sip_required(corpus_needed: float, r_annual: float, n_months: int) -> float:
     denom = (((1 + r) ** n_months - 1) / r) * (1 + r)
     if denom == 0:
         return float('inf')
-    return round(corpus_needed / denom)
+    return math.ceil(corpus_needed / denom)
 
 def reduce_from_schedule(schedule: Dict[int, float], year: int, amount: float) -> float:
     """Reduce up to `amount` from schedule[year]; returns actually reduced."""
@@ -202,7 +206,7 @@ def apply_lumpsum_to_goal(goal_gap: float, liquid_pool: float, start_year: int, 
         }) 
         liquid_pool -= pv_needed
         goal_gap -= fv_contrib
-        return round(goal_gap), round(liquid_pool)
+        return round(goal_gap), liquid_pool
     else: 
         # Use everything; reduce the gap by its FV 
         principal_used = liquid_pool
@@ -218,7 +222,7 @@ def apply_lumpsum_to_goal(goal_gap: float, liquid_pool: float, start_year: int, 
         })
         liquid_pool = 0.0
         goal_gap -= fv_contrib 
-        return round(goal_gap), round(liquid_pool) 
+        return round(goal_gap), liquid_pool
 
 def apply_freed_sip_to_goal(
     goal_gap: float,
@@ -322,7 +326,7 @@ def apply_surplus_sip_to_goal(
     else: 
         r_annual=0.09
     if months == 0:
-        return round(goal_gap), round(monthly_surplus), freed_sip
+        return round(goal_gap), monthly_surplus, freed_sip
 
     monthly_needed = sip_required(goal_gap, r_annual, months)
 
@@ -359,7 +363,7 @@ def apply_surplus_sip_to_goal(
         monthly_surplus = 0.0
         goal_gap -= fv_contrib
 
-    return round(goal_gap), round(monthly_surplus), freed_sip
+    return round(goal_gap), monthly_surplus, freed_sip
 
 def remaining_tenure(P, r, EMI):
     """

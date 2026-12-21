@@ -29,6 +29,49 @@ def state(salary=0, expenses=40000, loans=(), liquid=480000, liquidity=0.3):
     }
 
 
+def test_cashflow_reserves_irregular_costs_and_prepayment_capacity():
+    fs = state(salary=145000, expenses=80000, loans=[("Home", 52000)])
+    fs["client_data"]["investment_details"]["financial_summary"][0].update(
+        annual_vacation_expenses=120000, miscellaneous_kids_education_expenses_monthly=500)
+    fs["optimal_loan_allocation"] = {"allocated_monthly_surplus": 1000}
+    assert adapter._cashflow(fs, REVIEW)["monthly_surplus"] == adapter._rupees(1500)
+
+
+def test_retirement_ladder_combines_assigned_and_available_cash_once():
+    fs = state()
+    fs["client_data"]["client_data"].update(client_age=50, retirement_age=60)
+    fs["optimal_goal_allocation"] = {
+        "ending_monthly_surplus": 3000,
+        "ending_freed_sip_schedule": {"2028": 6000, "2036": 50000, "2037": 50000},
+        "goals": [{"goal_name": "Retirement", "target_year": 2036, "funded_from": [
+            {"type": "sip_from_surplus", "from_year": 2026, "monthly": 10000},
+            {"type": "freed_sip", "from_year": 2028, "monthly": 4000},
+        ]}],
+    }
+    values = adapter._goals_section(fs, REVIEW)
+    assert values["retirement_sip_today"] == adapter._rupees(10000)
+    assert values["retirement_sip_final"] == adapter._rupees(23000)
+    assert values["retirement_sip_final_year"] == "2028"
+    assert adapter._rupees(9000) in values["freed_cashflow_comment"]
+    assert "optional" in values["ladder_comment"]
+    assert len(values["freed"]) == 2
+
+
+def test_retirement_option_covers_deficit_and_preserves_late_releases():
+    fs = state()
+    fs["client_data"]["client_data"].update(client_age=50, retirement_age=60)
+    fs["optimal_goal_allocation"] = {
+        "ending_monthly_surplus": -1500,
+        "ending_freed_sip_schedule": {yr: 1000 for yr in range(2027, 2033)},
+    }
+    values = adapter._goals_section(fs, REVIEW)
+    assert values["freed"][0]["year"] == "2028"
+    assert values["freed"][0]["amount"] == adapter._rupees(500)
+    assert len(values["freed"]) == 4
+    assert values["retirement_sip_final"] == adapter._rupees(4500)
+    assert values["retirement_sip_final_year"] == "2032"
+
+
 def test_no_income_fills_every_cashflow_token():
     v = adapter._cashflow(state(), REVIEW)
     assert CASHFLOW_TOKENS <= set(v)
@@ -74,3 +117,12 @@ def test_no_goals_fills_section_intros_and_years():
     assert v["goals_section_intro"] == "No goals are recorded in this plan yet."
     assert v["goals_funding_intro"] == "With no goals recorded, there is nothing to fund yet."
     assert v["first_goal_year"] == v["last_goal_year"] == adapter.DASH
+
+
+def test_cashflow_preserves_small_differences_and_flags_deficits():
+    for salary, expenses in [(120000, 115833), (235000, 98000), (220000, 227083)]:
+        result = adapter._cashflow(state(salary=salary, expenses=expenses), REVIEW)
+        assert adapter._rupees(salary) in result["cashflow_comment"]
+        assert adapter._rupees(expenses) in result["cashflow_comment"]
+        if expenses > salary:
+            assert adapter._rupees(expenses - salary) in result["health_summary"]

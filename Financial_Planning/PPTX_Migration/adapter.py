@@ -19,6 +19,8 @@ Commentary tokens are filled with short factual sentences built from the
 same figures. Nothing is written that the numbers do not say.
 """
 
+import json
+from pathlib import Path
 import re
 from datetime import date, datetime
 
@@ -142,7 +144,16 @@ def _client_info(fs):
 
 
 def _goals(fs):
-    return (fs.get("optimal_goal_allocation") or {}).get("goals", []) or []
+    # Preserve the requested deadline on the graph for strategy comparisons.
+    # All deck sections use the date when money is actually available.
+    goals = (fs.get("optimal_goal_allocation") or {}).get("goals", []) or []
+    result = []
+    for goal in goals:
+        note = goal.get("note")
+        if isinstance(note, dict) and note.get("type") == "postponed" and note.get("to_year"):
+            goal = {**goal, "target_year": note["to_year"]}
+        result.append(goal)
+    return result
 
 
 def _latest_funding(fs):
@@ -214,7 +225,7 @@ def _source_groups(goal):
             add("sip", f"SIP {_rupees(s.get('monthly'))} a month",
                 " · ".join(p for p in (f"{rate} assumed" if rate else "", span) if p), value)
         elif kind == "freed_sip":
-            add("freed", "Freed EMIs re-tagged",
+            add("freed", "Redirected cash flow",
                 f"{_rupees(s.get('monthly'))} a month from {start}" if start else "", value)
         elif kind in LUMPSUM_KINDS:
             add("lump", f"Lumpsum {_money(s.get('principal_used_today'))} from liquid assets",
@@ -249,9 +260,13 @@ def _goal_status(goal):
     note = goal.get("note")
     if kind == "postponed" and isinstance(note, dict):
         years = int(note.get("postponed_years", 1) or 1)
+        if gap > 0:
+            return f"Postponed to {note.get('to_year')}. {_money(gap)} is still to be funded."
         return f"Postponed {years} year{'s' if years != 1 else ''} to {note.get('to_year')} so it can be fully funded."
+    if kind == "mostly_funded" and gap > 0:
+        return f"Mostly funded. {_rupees(gap)} remains."
     if gap > 0:
-        return f"{_money(gap)} is still to be funded."
+        return f"{_rupees(gap)} is still to be funded."
     return "Fully funded on these assumptions."
 
 
@@ -353,6 +368,8 @@ def _cashflow(fs, review_on):
     fsum = _financial_summary(fs)
     income = _number(fsum.get("monthly_salary")) + _number(fsum.get("other_income(rental/interest/other)"))
     expenses = _number(fsum.get("monthly_expenses_excl_emis")) or _number(_client_info(fs).get("current_monthly_expenses"))
+    expenses += (_number(fsum.get("miscellaneous_kids_education_expenses_monthly"))
+                 + _number(fsum.get("annual_vacation_expenses")) / 12)
     emis = sum(_number(l.get("emi_amount")) for l in fs.get("liabilities") or [] if isinstance(l, dict))
     new_sips = sum(_sip_today(g, review_on.year) for g in _goals(fs))
     existing = _existing_sips(fs)
@@ -361,8 +378,9 @@ def _cashflow(fs, review_on):
         # A retired client, or salary missing in Airtable: the slides still
         # ship, so say so plainly rather than leaving their tokens unfilled.
         return _cashflow_without_income(fs, expenses, emis, sips)
-    surplus = income - expenses - emis - sips
-    shares = _apportion({"expenses": expenses, "emis": emis, "savings": sips}, income)
+    reserved = _number((fs.get("optimal_loan_allocation") or {}).get("allocated_monthly_surplus"))
+    surplus = round(income - expenses - emis - sips - reserved)
+    shares = _apportion({"expenses": expenses, "emis": emis, "prepayments": reserved, "savings": sips}, income)
 
     kinds = []
     for l in fs.get("liabilities") or []:
@@ -376,22 +394,34 @@ def _cashflow(fs, review_on):
         "monthly_expenses": _rupees(expenses),
         "expenses_pct": shares["expenses"],
         "emis_pct": shares["emis"],
+        "prepayment_pct": shares["prepayments"],
         "savings_pct": shares["savings"],
         "emi_note": (" and ".join([", ".join(kinds[:-1]), kinds[-1]]) if len(kinds) > 1 else kinds[0]) + " loan"
                     + ("s" if len(kinds) > 1 else "") if kinds else "no loans",
         "monthly_surplus": _rupees(surplus) if surplus > 0 else "Nil",
     }
-    parts = [f"{_money(expenses)} to household expenses"]
+    # Do not show identical rounded income and expenses alongside a positive SIP.
+    # One decimal lakh loses amounts below 10,000. Keep the full equation
+    # in rupees if any amount would lose precision.
+    imprecise = any(v >= 100000 and round(v) % (100000 if v >= 10000000 else 10000)
+                    for v in (income, expenses, emis, existing, new_sips))
+    show_cash = _rupees if imprecise or _money(income) == _money(expenses) or surplus < 0 else _money
+    parts = [f"{show_cash(expenses)} to household expenses"]
     if emis:
-        parts.append(f"{_money(emis)} to EMIs")
+        parts.append(f"{show_cash(emis)} to EMIs")
+    if reserved:
+        parts.append(f"{_rupees(reserved)} reserved for prepayments")
     if existing:
-        parts.append(f"{_money(existing)} to existing SIPs")
-    parts.append(f"{_money(new_sips)} to goal SIPs" if new_sips else "nothing yet to goal SIPs")
-    sentence = f"Of {_money(income)} coming in each month, " + ", ".join(parts[:-1]) + f" and {parts[-1]}."
+        parts.append(f"{show_cash(existing)} to existing SIPs")
+    parts.append(f"{show_cash(new_sips)} to goal SIPs" if new_sips else "nothing yet to goal SIPs")
+    sentence = f"Of {show_cash(income)} coming in each month, " + ", ".join(parts[:-1]) + f" and {parts[-1]}."
     if surplus > 0:
         sentence += f" {_rupees(surplus)} a month is left unallocated."
     elif surplus < 0:
         sentence += f" Commitments exceed income by {_rupees(-surplus)} a month."
+        held = _number((fs.get("optimal_goal_allocation") or {}).get("deficit_reserve"))
+        if held:
+            sentence += f" {_money(held)} of savings is kept aside to cover this."
     values["cashflow_comment"] = sentence
 
     # Slide 7 -- diagnostic. Emergency reserve is liquid assets over a month's
@@ -408,6 +438,10 @@ def _cashflow(fs, review_on):
         f"Your financial health is {tone}, with a score of {score}%. "
         f"{shares['savings']} of income goes to goal SIPs, EMIs take {shares['emis']}, "
         f"and liquid assets cover {values['emergency_reserve'].lower()} of outgoings.")
+    if surplus < 0:
+        values["health_summary"] = (
+            f"The score is {score}%. Commitments exceed income by {_rupees(-surplus)} a month. "
+            f"Liquid assets cover {values['emergency_reserve'].lower()} of outgoings.")
     return values
 
 
@@ -468,6 +502,7 @@ def _cashflow_without_income(fs, expenses, emis, sips):
         "monthly_expenses": _rupees(expenses),
         "expenses_pct": DASH,
         "emis_pct": DASH,
+        "prepayment_pct": DASH,
         "savings_pct": DASH,
         "emi_note": _emi_note(fs),
         "monthly_surplus": "Nil",
@@ -491,7 +526,7 @@ def _apportion(parts, whole):
     short = target - sum(floors.values())
     for k in sorted(exact, key=lambda k: -(exact[k] - floors[k]))[:max(0, short)]:
         floors[k] += 1
-    if sum(exact.values()) > 100:
+    if sum(parts.values()) > whole:
         # Commitments above income: each share stays true to income, so they
         # add past 100% and the comment says by how much.
         floors = {k: int(round(v)) for k, v in exact.items()}
@@ -514,6 +549,11 @@ def _instrument_value(details):
     return 0.0
 
 
+# Use the renderer's asset categories and whole-percent rounding.
+_BUCKETS = json.loads((Path(__file__).resolve().parents[2] / "FP-PPT-AI-NEW" /
+                       "placeholder_template_package" / "asset_buckets.json").read_text(encoding="utf8"))
+
+
 def _assets(fs):
     totals = {}
     for bucket in ("retirement_assets", "liquid_assets", "fixed_assets"):
@@ -534,14 +574,18 @@ def _assets(fs):
             totals.pop("ssy")
     values = {"assets": {k: {"amount": float(round(v))} for k, v in totals.items()}}
 
-    overview = (fs.get("financial_overview") or {}).get("category_percentage") or {}
+    grouped = dict.fromkeys(_BUCKETS, 0)
+    for key, row in values["assets"].items():
+        bucket = next((b for b, keys in _BUCKETS.items() if key in keys), "liquid")
+        grouped[bucket] += row["amount"]
+    liquidation_share = _apportion(grouped, sum(grouped.values()))["liquid"]
     if totals:
         biggest = max(totals, key=totals.get)
         share = totals[biggest] / sum(totals.values())
         label = biggest.replace("_", " ")
         values["allocation_comment"] = (
             f"{label.capitalize()} is the largest holding at {share:.0%} of assets. "
-            f"Liquid assets are {overview.get('liquid', 0):.0f}% of the total, which is what the goals can draw on.")
+            f"Liquid assets account for {liquidation_share} of total holdings.")
     else:
         values["allocation_comment"] = "No assets are recorded yet, so there is no allocation to show."
     retire = [k.upper() for k in ("epf", "ppf", "nps") if k in totals]
@@ -594,7 +638,7 @@ def _loan_closure(fs, index, kind):
     closures = [c for c in fs.get("loan_closure_at_retirement") or [] if isinstance(c, dict)]
     same = lambda c: str(c.get("loan_type") or "").strip().lower() == kind.lower()
     return (next((c for c in closures if c.get("loan_index") == index and same(c)), None)
-            or next((c for c in closures if same(c)), None))
+            or next((c for c in closures if "loan_index" not in c and same(c)), None))
 
 
 def _months_text(months):
@@ -611,7 +655,8 @@ def _loans(fs, review_on):
     loans = [(pos, l) for pos, l in enumerate(fs.get("liabilities") or []) if isinstance(l, dict)]
     for i, (pos, l) in enumerate(loans):
         kind = str(l.get("type") or "Loan").strip()
-        plan = next((p for p in plans if str(p.get("type")) == kind), plans[i] if i < len(plans) else {})
+        plan = plans[i] if i < len(plans) and plans[i].get("type") == kind else next(
+            (p for p in plans if p.get("type") == kind), {})
         outstanding, emi = _number(l.get("outstanding_balance")), _number(l.get("emi_amount"))
         base_m, fast_m = _number(plan.get("baseline_months")), _number(plan.get("accelerated_months"))
         close, new_close = _year_of(plan.get("baseline_close_date")), _year_of(plan.get("accelerated_close_date"))
@@ -637,6 +682,9 @@ def _loans(fs, review_on):
         if engine_plan:
             payments = plan.get("prepayment_schedule") or []
             schedule = _prepayment_schedule_text(payments)
+            total_paid = sum(_number(e.get("amount")) for e in payments)
+            if total_paid > 0:
+                row["prepay_amount"] = _rupees(total_paid)
             row["prepayment_schedule"] = schedule
             strategy = plan.get("strategy") or "no_extra_payment"
             revised = _number(plan.get("revised_emi"))
@@ -661,7 +709,13 @@ def _loans(fs, review_on):
             row["comment"] = f"No prepayment is planned; the loan runs to {close or 'term'} on the current EMI."
         closure = _loan_closure(fs, pos, kind)
         if closure:
-            _apply_retirement_payoff(row, plan, engine_plan, closure)
+            from Financial_Planning.Loan_Prepayment.engine import closure_funding_gap
+            gap = closure_funding_gap(fs, closure)
+            if gap > 0:
+                row["comment"] += (f" The retirement payoff is short by {_rupees(gap)}."
+                                   " Allow for continued EMIs.")
+            else:
+                _apply_retirement_payoff(row, plan, engine_plan, closure)
         rows.append(row)
     return rows
 
@@ -700,13 +754,12 @@ def _goals_section(fs, review_on):
     years = [g.get("target_year") for g in goals if g.get("target_year")]
     if goals and years:
         span = max(years) - year
+        count = f"{_words(len(goals)).capitalize()} goal{'s' if len(goals) != 1 else ''}"
         values["goals_section_intro"] = (
-            f"{_words(len(goals)).capitalize()} goal{'s' if len(goals) != 1 else ''} over {_words(span) if span <= 12 else span} "
-            f"years, mapped against the {_money(sips)} a month already committed to them and every instalment "
-            f"that comes free along the way.")
+            f"{count} over {span} years. "
+            + (f"New SIPs total {_rupees(sips)} per month." if sips else "No new SIP starts today."))
         values["goals_funding_intro"] = (
-            f"{_words(len(goals)).capitalize()} goal{'s' if len(goals) != 1 else ''}, in the order the money is needed. "
-            "Each slide states the target in the year it falls due, and the sources that meet it.")
+            f"{count}. Each slide shows the target, the available funding and any remaining gap.")
     else:
         # No goal with a target year: the section's intro slides still ship.
         # pptx_derive fills the goal years from the roadmap, which is empty here.
@@ -736,7 +789,7 @@ def _goals_section(fs, review_on):
                 r = row("sip", "New SIPs from surplus")
                 r["monthly"] += _number(s.get("monthly")) if (_year_of(s.get("from_year")) or year) <= year else 0
             elif kind == "freed_sip":
-                r = row("freed", "Freed EMIs, re-tagged")
+                r = row("freed", "Redirected cash flow")
             elif kind in LUMPSUM_KINDS:
                 r = row("lump", "Liquid assets (MF, equity, FDs)")
                 r["allocated"] += _number(s.get("principal_used_today"))
@@ -768,7 +821,7 @@ def _goals_section(fs, review_on):
         years = sorted(y for y in (_year_of(p.get("accelerated_close_date"))
                                    for p in plans if p.get("freed_by_year")) if y)
         if years:
-            rows["freed"]["asset"] = f"Freed EMIs from {years[0]}"
+            rows["freed"]["asset"] = f"Cash freed from {years[0]}"
     if "lump" in rows:
         rows["lump"]["current"] = _number(fs.get("liquid_pool"))
     if "retire" in rows:
@@ -781,7 +834,7 @@ def _goals_section(fs, review_on):
     if existing:
         r = row("existing", "Existing MF SIPs")
         r["monthly"] = existing
-        r["goals"] = ["Not tagged to a goal"]
+        r["goals"] = ["Retirement"]
     values["ia"] = [{
         "asset": r["asset"],
         "current": _money(r["current"]) if r["current"] else DASH,
@@ -793,7 +846,7 @@ def _goals_section(fs, review_on):
         values["investment_allocation_comment"] = (
             f"{_rupees(sips)} a month goes into new SIPs today"
             + (f", on top of {_rupees(existing)} in SIPs already running" if existing else "")
-            + "; freed EMIs and existing holdings carry the rest.")
+            + (f". Across all goals, {_rupees(gap)} remains unfunded." if gap else ". All targets are covered on the current assumptions."))
 
     # SIP allocation: today's instalment per goal.
     sip_rows = sorted(((g, _sip_today(g, year)) for g in goals), key=lambda t: -t[1])
@@ -805,44 +858,87 @@ def _goals_section(fs, review_on):
         top = values["sip"][0]
         values["sip_comment"] = f"The largest instalment is {top['amount']} towards {top['label']}."
 
-    # Freed cash flow: instalments that come free, re-tagged to retirement.
-    funding = _latest_funding(fs) or fs.get("optimal_goal_allocation") or {}
-    schedule = (fs.get("optimal_goal_allocation") or {}).get("ending_freed_sip_schedule") or funding.get("ending_freed_sip_schedule") or {}
+    # Show the retirement option alongside the SIP already funded. The chosen
+    # scenario's ending balances are net of goal and prepayment commitments.
+    ry = _retirement_year(fs, review_on)
+    allocation = fs.get("optimal_goal_allocation") or _latest_funding(fs)
+    schedule = {}
+    for goal in goals:
+        if str(goal.get("goal_name", "")).lower() != "retirement":
+            continue
+        for source in goal.get("funded_from") or []:
+            yr = _year_of(source.get("from_year"))
+            if source.get("type") == "freed_sip" and yr and yr >= year and (not ry or yr < ry):
+                schedule[yr] = schedule.get(yr, 0) + _number(source.get("monthly"))
+
+    # A released instalment first covers any ongoing cash deficit. Releases
+    # at retirement include the retirement SIP itself and cannot be reused.
+    balance = _number(allocation.get("ending_monthly_surplus"))
+    available = {year: max(0, balance)} if ry and year < ry else {}
+    for key, amount in (allocation.get("ending_freed_sip_schedule") or {}).items():
+        yr = _year_of(key)
+        if ry and yr and year <= yr < ry:
+            available[yr] = available.get(yr, 0) + max(0, _number(amount))
+    # New schedules have already repaired the deficit in plan_goals.
+    deficit = 0 if "deficit_coverage" in allocation else max(0, -balance)
+    optional = {}
+    for yr, amount in sorted(available.items()):
+        extra = max(0, amount - deficit)
+        deficit = max(0, deficit - amount)
+        if extra:
+            optional[yr] = extra
+            schedule[yr] = schedule.get(yr, 0) + extra
+
     closing = {}
     for p in (fs.get("optimal_loan_allocation") or {}).get("per_loan") or []:
-        closing.setdefault(str(_year_of(p.get("accelerated_close_date"))), []).append(str(p.get("type", "Loan")).lower())
+        closing.setdefault(_year_of(p.get("accelerated_close_date")), []).append(str(p.get("type", "Loan")).lower())
     freed = []
-    for yr in sorted(schedule, key=str):
-        amount = _number(schedule[yr])
-        if amount:
-            what = closing.get(str(yr))
-            event = (" and ".join(what).capitalize() + " closes") if what else "Goal instalment ends"
-            freed.append({"year": str(yr), "event": event, "amount": _rupees(amount)})
-    values["freed"] = freed[:4]
+    for yr, amount in sorted(schedule.items()):
+        if amount <= 0:
+            continue
+        what = closing.get(yr)
+        event = (" and ".join(what).capitalize() + " closes") if what else "Goal instalment ends"
+        if yr in optional:
+            event = "Available surplus" if yr == year else "Surplus available"
+            if amount > optional[yr]:
+                event = "Planned and optional"
+        freed.append((yr, event, round(amount)))
+    # The chart has four steps. Show later increases together at the last
+    # release date so the final total includes them without advancing cash.
+    if len(freed) > 4:
+        freed = freed[:3] + [(freed[-1][0], "Later increases", sum(row[2] for row in freed[3:]))]
+    values["freed"] = [{"year": str(yr), "event": event, "amount": _rupees(amount)}
+                       for yr, event, amount in freed]
     retirement_sip = sum(_sip_today(g, year) for g in goals if "retirement" in str(g.get("goal_name", "")).lower())
     values["retirement_sip_today"] = _rupees(retirement_sip)
     committed = sips + existing
     values["monthly_savings"] = values["monthly_savings_short"] = _rupees(committed) if committed else "Nil"
     if not values["sip"]:
-        values["sip_comment"] = "No new SIP is needed from today's surplus; existing holdings fund the goals."
-    if not freed:
-        ry = _retirement_year(fs, review_on)
-        values["retirement_sip_final"] = _rupees(retirement_sip)
-        values["retirement_sip_final_year"] = str(ry or "")
-        values["freed_cashflow_comment"] = "No instalment comes free before retirement, so the retirement SIP stays level."
-        values["ladder_headline"] = f"The retirement SIP holds at {_rupees(retirement_sip)} a month to {ry}"
-        values["ladder_comment"] = "No EMI or goal instalment ends before retirement, so there is nothing to re-tag."
-    if freed:
-        final = retirement_sip + sum(_number(r["amount"].replace("₹", "").replace(",", "")) for r in freed[:4])
+        values["sip_comment"] = ("No monthly SIP is allocated. Some goals remain short." if gap > 0
+                                 else "No monthly SIP is allocated.")
+    final = round(retirement_sip) + sum(row[2] for row in freed)
+    final_year = freed[-1][0] if freed else ry
+    values["retirement_sip_final"] = _rupees(final)
+    values["retirement_sip_final_year"] = str(final_year or "")
+    if optional:
+        extra = _rupees(sum(optional.values()))
         values["freed_cashflow_comment"] = (
-            f"Each instalment is re-tagged to retirement the month it is freed, lifting the retirement SIP "
-            f"from {_rupees(retirement_sip)} to {_rupees(final)} by {freed[min(3, len(freed) - 1)]['year']}.")
-        values["ladder_headline"] = (
-            f"Every instalment that ends is re-tagged, lifting the retirement SIP to {_money(final)} "
-            f"by {freed[min(3, len(freed) - 1)]['year']}")
+            f"The {_rupees(final)} monthly SIP in {final_year} includes {extra} of optional surplus. "
+            "The projected corpus excludes these optional contributions.")
+        values["ladder_headline"] = f"The retirement SIP could reach {_rupees(final)} a month by {final_year}"
         values["ladder_comment"] = (
-            "Nothing here asks the family to spend less. Each step is money already leaving the account as an "
-            "EMI or a goal contribution, redirected on the day it is freed.")
+            f"The plan starts at {_rupees(retirement_sip)} a month. The chart includes {extra} in optional "
+            "monthly contributions as surplus becomes available.")
+    elif freed:
+        values["freed_cashflow_comment"] = (
+            f"Redirected instalments raise the retirement SIP from {_rupees(retirement_sip)} "
+            f"to {_rupees(final)} a month by {final_year}.")
+        values["ladder_headline"] = f"The retirement SIP rises to {_rupees(final)} a month by {final_year}"
+        values["ladder_comment"] = "Loan payments and goal contributions can move to retirement as they end."
+    else:
+        values["freed_cashflow_comment"] = "No future cash flow is allocated to increase the retirement SIP."
+        values["ladder_headline"] = f"The retirement SIP holds at {_rupees(retirement_sip)} a month to {ry}"
+        values["ladder_comment"] = "The plan assigns no additional instalments to retirement."
     return values
 
 
@@ -921,7 +1017,8 @@ def _protection(fs, review_on):
     values["cover_recommended"] = _money(recommended)
     ry = _retirement_year(fs, review_on)
     values["protection_intro"] = (
-        f"Every goal in this plan assumes income continues to {ry}. Protection is what makes that assumption safe to rely on.")
+        f"The plan assumes income continues to {ry}. Check the cover gap below." if needed > 0
+        else f"The plan assumes income continues to {ry}. Review cover as needs change.")
     # Slide 18 -- the cover gap, from the workflow's term-cover calculation.
     values["cover_today_1_cover"] = _money(existing) if existing else "₹0"
     values["cover_rec_1_cover"] = _money(recommended)
@@ -929,10 +1026,10 @@ def _protection(fs, review_on):
     values["cover_gap_headline"] = (
         f"Life cover stands at {values['life_cover_current']}, against the {_money(recommended)} this family needs"
         if needed > 0 else f"Life cover of {_money(existing)} meets what this family needs")
-    values["cover_gap_note"] = "short of the recommended cover" if needed > 0 else "no further cover needed"
+    values["cover_gap_note"] = "Additional life cover to review." if needed > 0 else "Existing cover meets the estimate."
     owed = _number(term.get("current_liabilities"))
-    values["cover_debt_note"] = ("Outstanding loans come off the top before anything is left for the family."
-                                 if owed else "There are no loans for the payout to clear first.")
+    values["cover_debt_note"] = ("Debt reduces the amount left for family needs."
+                                 if owed else "No outstanding loans are recorded.")
     values["cover_gap_comment"] = (
         f"Cover is sized to replace {_money(term.get('pv_of_expenses'))} of the family's future expenses, "
         f"clear {_money(owed)} of loans and fund {_money(term.get('kids_education_cost'))} of education, "
@@ -1114,12 +1211,13 @@ def _ssy(fs, review_on):
                 f"tax-free, by {p.get('maturity_year')}.")
     drawn = [w for w in p.get("withdrawals") or [] if _number(w.get("amount"))]
     if drawn:
-        sentence += " " + "; ".join(
+        sentence = f"Before withdrawals, the projected maturity value is {_money(maturity)}. "
+        sentence += "; ".join(
             f"{_money(w['amount'])} is drawn for {_display_goal_name(w.get('goal'))} in {w.get('year')}"
             for w in drawn) + "."
         left = _number(p.get("balance_at_maturity"))
         if left > 0:
-            sentence += f" {_money(left)} remains at maturity."
+            sentence += f" {_rupees(left)} remains at maturity."
     return {
         "ssy_start_date": _month_year(p.get("opening_date")),
         "ssy_annual_contribution": _rupees(annual),
@@ -1159,24 +1257,39 @@ def _retirement(fs, review_on):
     for d in (_investments(fs).get("retirement_investments") or {}).get("nps") or []:
         nps_year = _year_of(d.get("maturity_year")) or nps_year
 
-    names = {"epf": "Provident Fund (EPF)", "ppf": "Public Provident Fund", "fixed_deposits": "Fixed deposits",
-             "esop": "ESOPs", "rsu": "RSUs", "sip": "Retirement SIPs — MF", "freed_sip": "Freed EMIs, re-tagged",
+    names = {"mutual_funds": "Existing mutual funds and SIPs", "epf": "Provident Fund (EPF)", "ppf": "Public Provident Fund", "fixed_deposits": "Fixed deposits",
+             "esop": "ESOPs", "rsu": "RSUs", "sip": "Retirement SIPs — MF", "freed_sip": "Redirected cash flow",
              "lumpsum": "Lumpsum from liquid assets"}
     now, later = [], []
+    # Accumulate raw values once. Rounded labels are never inputs to totals.
+    liquid = 0.0
+    raw_values = {}
     for key, label in names.items():
         fv = _number((wealth.get(key) or {}).get("future_value"))
+        if key == "mutual_funds":  # one row: the slide has a fixed number of slots
+            fv += _number((wealth.get("existing_sips") or {}).get("future_value"))
         if fv:
+            raw_values[label] = fv
+            liquid += fv
             now.append({"label": label, "value": _money(fv)})
     nps_fv = _number((wealth.get("nps") or {}).get("future_value"))
+    deferred = (fs.get("retirement_schemes_fv") or {}).get("deferred_nps")
     if nps_fv:
-        (later if nps_year and ry and nps_year > ry else now).append(
-            {"label": "NPS — pays out from age 60" if nps_year and ry and nps_year > ry else "NPS", "value": _money(nps_fv)})
+        locked = deferred is None and nps_year and ry and nps_year > ry
+        if not locked:
+            raw_values["NPS"] = nps_fv
+            liquid += nps_fv
+        (later if locked else now).append({"label": "NPS", "value": _money(nps_fv)})
+    for row in deferred or []:
+        later.append({"label": f"NPS from {row['maturity_year']}", "value": _money(row["at_maturity"])})
     re_fv = _number((wealth.get("real_estate") or {}).get("future_value")) * re_share
     if re_fv:
         later.append({"label": "Property, if sold", "value": _money(re_fv)})
     now.sort(key=lambda r: -_money_value(r["value"]))
-    projected = sum(_money_value(r["value"]) for r in now + later)
-    liquid = sum(_money_value(r["value"]) for r in now)
+    # The slide has seven rows. Combine excess sources without losing value.
+    if len(now) > 7:
+        now = now[:6] + [{"label": "Other available investments", "value": _money(sum(
+            raw_values[r["label"]] for r in now[6:]))}]
 
     expense_m = _number(info.get("future_annual_expenses_at_retirement")) / 12
     # The monthly income the client wants in retirement is an advisor input
@@ -1190,9 +1303,10 @@ def _retirement(fs, review_on):
     rental = _number(ra.get("surplus_income_monthly"))
     values.update({
         "corpus_required": _money(required),
-        "corpus_now": now[:7],
+        "corpus_now": now,
+        "corpus_liquid_total": _money(liquid),
         "corpus_later": later[:2],
-        "corpus_breakup": sorted(now + later, key=lambda r: -_money_value(r["value"])),
+        "corpus_breakup": now,
         "years_to_retirement": str(years),
         "retirement_monthly_expense": _money(expense_m),
         "rental_income": _money(rental) if rental else "Nil",
@@ -1202,25 +1316,28 @@ def _retirement(fs, review_on):
             f"{life - retire_age if isinstance(retire_age, int) else 'the'} years of drawdown. Each retirement asset is "
             f"projected to {ry} on its own terms, then consolidated."),
     })
-    gap = required - projected
+    gap = round(required - liquid)
+    position = (f"a gap of {_rupees(gap)}" if gap > 0 else
+                f"a surplus of {_rupees(-gap)}" if gap < 0 else "no gap")
     values["retirement_summary_1"] = (
-        f"On these assumptions, retiring at {retire_age} needs a corpus of about {_money(required)} to fund "
-        f"{_money(annuity)} a month, inflated at {values['inflation_rate']}, to age {life}. "
-        f"The plan builds {_money(projected)}, " + (f"leaving a gap of {_money(gap)}." if gap > 0
-                                                     else f"{_money(-gap)} above the requirement."))
+        f"Projected living expenses of {_money(expense_m)} per month at age {retire_age} "
+        f"require {_money(required)} through age {life}. Available investments total "
+        f"{_money(liquid)}, leaving {position}.")
     values["retirement_summary_2"] = (
-        f"{_money(liquid)} of it is liquid and drawable at {retire_age}; the rest arrives later or depends on a "
-        "decision to sell. A core-and-satellite structure keeps the essential income in stable assets.")
-    if ra.get("achievable"):
-        values["annuity_comment"] = (
-            f"The corpus can pay {_money(annuity)} a month from its yield alone, without drawing down "
-            f"principal; it could support up to {_money(ra.get('max_monthly_annuity'))} a month.")
-    else:
-        values["annuity_comment"] = (
-            f"From its yield alone the corpus pays {_money(ra.get('achievable_monthly_annuity'))} a month, "
-            f"{_money(ra.get('shortfall_monthly'))} short of the {_money(annuity)} wanted; the gap has to come "
-            "from drawing down principal or a larger corpus.")
-    values["corpus_projected"] = _money(projected)
+        f"The separate monthly income target is {_rupees(annuity)}. "
+        f"Projected income covers {_rupees(ra.get('achievable_monthly_annuity'))} of this target.")
+    if later:
+        values["retirement_summary_2"] += " The funding comparison excludes assets shown as conditional or available later."
+    income = _number(ra.get("max_monthly_annuity"))
+    values["annuity_comment"] = (
+        f"At retirement, projected income is {_rupees(income)} per month"
+        + (f", including {_rupees(rental)} of other income" if rental else "")
+        + f". The target is {_rupees(annuity)} per month."
+        + (f" The shortfall is {_rupees(ra['shortfall_monthly'])} per month."
+           if _number(ra.get("shortfall_monthly")) else ""))
+    if rental and re_fv:
+        values["annuity_comment"] += " Recheck rental income before selling property."
+    values["corpus_projected"] = _money(liquid)
     return values
 
 
@@ -1265,7 +1382,7 @@ def _schemes(fs, review_on):
                                "maturity is tax-free, and the balance compounds untouched until you leave employment."),
             "pf_recommendation": (f"Transfer, never withdraw, on a job change. Leave the balance to compound to {ry}, "
                                   "then move it into the debt core of the retirement portfolio."),
-            "pf_comment": f"At {_rate(r)} the balance grows from {_money(cur)} to {_money(total)} by {ry} with no market risk.",
+            "pf_comment": f"At {_rate(r)} the balance grows from {_money(cur)} to {_money(total)} by {ry} under the assumed rate.",
         })
         include["pf"] = True
 
@@ -1299,7 +1416,8 @@ def _schemes(fs, review_on):
         include["ppf"] = True
 
     nps = ret.get("nps") or []
-    if nps and totals.get("nps"):
+    deferred = (fs.get("retirement_schemes_fv") or {}).get("deferred_nps") or []
+    if nps and (totals.get("nps") or deferred):
         cur = sum(_number(n.get("current_value")) for n in nps)
         monthly = sum(_number(n.get("monthly_contribution")) for n in nps)
         r = _number(nps[0].get("expected_corpus_growth_rate")) or 0.10
@@ -1307,7 +1425,9 @@ def _schemes(fs, review_on):
         at_ret = sum(nps_future_value(_number(n.get("current_value")), _number(n.get("monthly_contribution")),
                                       _number(n.get("expected_corpus_growth_rate")) or r, max(0, (ry - review_on.year) * 12))
                      for n in nps)
-        total = _number(totals["nps"])
+        total = _number(totals.get("nps")) + sum(d["at_maturity"] for d in deferred)
+        if deferred:
+            at_ret = _number(totals.get("nps")) + sum(d["at_retirement"] for d in deferred)
         gap = max(0, mat - ry)
         values.update({
             "nps_current_value": _money(cur), "nps_contribution": _rupees(monthly), "nps_roi": _rate(r),
@@ -1355,12 +1475,18 @@ def _misc_goals(fs, review_on):
             sources.append({"label": "", "terms": "", "value": ""})
         margin = reached - target
         comment = "Fund this goal only from its own instalments, so the education and retirement pots stay intact."
+        redirect_label, redirect_to = f"From {year} the instalment redirects to", "Retirement corpus"
         if str(g.get("goal_name") or "").strip().lower().startswith("loan closure"):
+            redirect_label = f"Loan payoff at retirement in {year}"
+            redirect_to = "Funding shortfall" if _number(g.get("corpus_gap")) > 0 else "Funded"
             loan = re.sub(r"^loan closure:\s*", "", str(g.get("goal_name")), flags=re.I).strip() or "loan"
             if "loan" not in loan.lower():
                 loan += " loan"
             comment = (f"Pays off the {_money(target)} still owed on the {loan.lower()} when you retire in "
                        f"{year}, so no EMI runs into retirement.")
+            if _number(g.get("corpus_gap")) > 0:
+                comment = (f"The {loan.lower()} payoff is short by {_rupees(g['corpus_gap'])}. "
+                           "EMIs may continue after retirement.")
         rows.append({
             "name": _display_goal_name(g.get("goal_name")), "year": str(year or ""),
             "cost_today": _money(today) if today else DASH,
@@ -1369,7 +1495,7 @@ def _misc_goals(fs, review_on):
             "intro": _goal_status(g),
             "sources": sources, "corpus": _money(reached),
             "margin": (f"{_money(margin)} clear of the target" if margin >= 0 else f"{_money(-margin)} short of the target"),
-            "redirect_label": f"From {year} the instalment redirects to", "redirect_to": "Retirement corpus",
+            "redirect_label": redirect_label, "redirect_to": redirect_to,
             "comment": comment,
         })
     return {"goals": rows}

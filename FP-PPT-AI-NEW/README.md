@@ -76,6 +76,7 @@ FP-PPT-AI-NEW/
     ├── pptx_template_tokens.json      every token, its slides and sample value
     ├── populate_pptx.py               values → slides kept, rows, PPTX, PDF
     ├── pptx_derive.py                 totals, shares, formatting
+    ├── asset_buckets.json             which assets are fixed, liquid or retirement
     ├── pptx_layout.py                 rows, continuation pages, road-map
     ├── pptx_graphics.py               charts, donuts, gauge, bars
     ├── build_pptx_template.py         design deck → token template

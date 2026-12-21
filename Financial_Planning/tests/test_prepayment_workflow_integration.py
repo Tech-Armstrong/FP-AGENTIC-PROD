@@ -90,7 +90,7 @@ def _stub_prioritise(state):
     goals = []
     for g in state["goals"]:
         goals.append({
-            "goal_name": g["goal_name"],
+            "goal_name": agentic_nodes._normalise_goal(g)["goal_name"],
             "target_corpus": float(g.get("target_corpus") or g.get("capital_required_at_target_year") or 0),
             "target_year": int(g["target_year"]),
             "corpus_needed": float(g.get("corpus_needed") or 0),
@@ -170,6 +170,30 @@ def test_workflow_runs_engine_once_and_exposes_preview(workflow_module):
         assert row["emi_topup"] == "Nil"
         assert row["prepayment_schedule"]
         assert row["comment"]
+
+
+def test_constrained_borrower_reserves_emis_and_existing_sips(workflow_module):
+    client = two_loan_client()
+    inv = client["investment_details"]
+    inv["financial_summary"][0]["monthly_salary"] = 145000
+    inv["mutual_funds"] = [{"current_value": 0, "expected_annual_return": 0.12, "sip_amount": 500}]
+    inv["fixed_deposits"] = []
+    inv["retirement_investments"]["epf"] = []
+    client["client_data"]["desired_monthly_annuity"] = 50000
+    client["financial_goals"][0]["target_year"] = date.today().year + 4
+    state = workflow_module.run_financial_plan_workflow(client)
+    summary = summarize_plan_state(state)
+    assert summary["monthly_surplus"] == 2500
+    assert summary["risk_appetite"]["risk_appetite"] == "Medium"
+    goals = state["optimal_goal_allocation"]["goals"]
+    assert sum(s["monthly"] for g in goals for s in g["funded_from"]
+               if "surplus" in s["type"]) <= 2500
+    car = next(g for g in goals if g["goal_name"] == "Car")
+    year = car["note"]["to_year"]
+    assert year > car["target_year"]
+    assert car["target_corpus"] == pytest.approx(800000 * 1.06 ** (year - date.today().year))
+    assert next(g for g in summary["goal_allocation_preview"] if g["goal_name"] == "Car")["target_year"] == year
+    assert next(g for g in goals if g["goal_name"] == "Retirement")["corpus_gap"] > 0
 
 
 def test_router_is_single_pass():
@@ -284,7 +308,7 @@ def test_deck_row_for_tenure_reducing_schedule():
                          date(2026, 11, 15))[0]
     assert row["prepayment_schedule"] == "₹2.0 L now; ₹1.5 L in Mar 2027; ₹1.0 L in Sep 2027 + 1 more"
     assert row["emi_topup"] == "Nil"
-    assert row["prepay_amount"] == "₹2,00,000"
+    assert row["prepay_amount"] == "₹5,50,000"  # full schedule, including future payments
     assert row["comment"] == ("At 9%, prepaying ₹2.0 L now; ₹1.5 L in Mar 2027; ₹1.0 L in Sep 2027 + 1 more "
                               "closes the loan in 2034 instead of 2036, saving ₹3.1 L of interest.")
     LoanRow(**row)

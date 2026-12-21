@@ -10,6 +10,7 @@ description: Writes cashflow_comment and health_summary for the cash-flow and fi
 - gross_monthly_income, gross_monthly_income_short — total monthly income (salary plus other income)
 - monthly_expenses — household expenses excluding EMIs
 - expenses_pct, emis_pct, savings_pct — shares of income going to expenses, EMIs and SIPs
+- prepayment_pct — share of income reserved for loan prepayments, on top of the EMIs
 - emi_note — which loans the EMIs belong to ("no loans" when there are none)
 - monthly_surplus — what is left each month ("Nil" when nothing is left)
 - emergency_reserve — how many months of outgoings liquid assets cover

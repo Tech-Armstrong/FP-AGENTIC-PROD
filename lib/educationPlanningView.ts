@@ -103,7 +103,7 @@ function ugStageYears(row: {
   return {
     startYear: row.ug_start_year ?? null,
     endYear,
-    targetYear: endYear,
+    targetYear: row.ug_start_year ?? row.ug_target_year ?? null,
   };
 }
 

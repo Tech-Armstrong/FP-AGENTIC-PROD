@@ -7,7 +7,7 @@ investment projections, and goal gap analysis for retirement planning.
 
 What this file contains and processes:
 - calculate_retirement_corpus: Calculates required retirement corpus using both standard (flat expenses) and segmented (phased lifestyle) methods
-- calculate_all_retirement_investments: Computes future values of EPF, PPF, NPS, ULIP schemes with category totals and grand total
+- calculate_all_retirement_investments: Computes future values of EPF, PPF, NPS schemes with category totals and grand total
 - retirement_goal: Evaluates retirement corpus gap by comparing required vs estimated corpus and creates standardized retirement goal
 """
 
@@ -15,7 +15,8 @@ What this file contains and processes:
 from Financial_Planning.Models.client_data_state import ClientState
 from datetime import datetime, date
 from collections import defaultdict
-from Financial_Planning.Utilities.utility_functions import (calculate_future_value, calculate_present_value_annuity, epf_future_value, 
+import re
+from Financial_Planning.Utilities.utility_functions import (calculate_future_value, calculate_present_value_annuity, epf_future_value, fv_sip,
                                                             ppf_future_value, nps_future_value, calculate_investment_details)
 from Financial_Planning.RSU.constants import get_rsu_growth_rate
 
@@ -190,13 +191,13 @@ def calculate_retirement_corpus(state: ClientState):
     }
     
     difference = total_segmented_corpus - standard_corpus
-    percentage_diff = (difference / standard_corpus) * 100
+    percentage_diff = (difference / standard_corpus) * 100 if standard_corpus else None
     
     retirement_plan["comparison"] = {
         "standard_corpus": round(standard_corpus, 2),
         "segmented_corpus": round(total_segmented_corpus, 2),
         "difference": round(difference, 2),
-        "percentage_difference": round(percentage_diff, 1)
+        "percentage_difference": round(percentage_diff, 1) if percentage_diff is not None else None
     }
     
     # Recommended corpus (higher of the two)
@@ -221,7 +222,7 @@ def calculate_all_retirement_investments(state: ClientState):
         state (ClientState): Contains client data with:
             - client_data.client_age (int)
             - investment_details.retirement_investments (dict) where keys are 
-              categories ("ulip", "epf", "ppf", "nps") and values are lists of schemes.
+              categories ("epf", "ppf", "nps") and values are lists of schemes.
               Each scheme includes fields like start date, contribution amounts, 
               rates, term/maturity, etc. (varies by category).
 
@@ -247,65 +248,49 @@ def calculate_all_retirement_investments(state: ClientState):
     retirement_age=state['client_data']['client_data']['retirement_age']
     today=datetime.today() 
     
-    results          = defaultdict(list)   # per-scheme data
-    category_totals  = {}                  # per-category sum
-    grand_total      = 0.0
-    
+    results = defaultdict(list)
+    category_totals = {}
+    grand_total = 0.0
+    deferred_nps = []
+    years = max(0, retirement_age - current_age)
+    retirement_year = today.year + years
+
     for category, scheme_list in retirement_investments.items():
-        cat_total = 0.0 
-
+        cat_total = 0.0
         for i, sc in enumerate(scheme_list, start=1):
-            # ---------- ULIP (UPDATED field names) ----------
-            if category.lower() == "ulip":
-                pass
-            #    # Create end date from final year of premium + term
-            #    start_date = sc["commencement_date_of_ulip_policy_1"]
-            #    ppt = sc['ppt']
-            #    term = sc["term"]
-            #    maturity_amount = sc["maturity_value"]
-                
-                
-
-            # ---------- EPF (field names remain same) ----------
-            elif category.lower() == "epf" and sc["current_value"]!=0 and sc["employee_employer_contribution_monthly"]!=0:
-                # EPF doesn't have maturity_year in new structure, use retirement age
-                years_left = retirement_age - current_age 
-                fv = epf_future_value(
-                        sc["current_value"],
-                        sc["employee_employer_contribution_monthly"],
-                        sc["interest_rate"],
-                        years_left)   
-                invested = sc["current_value"] + \
-                           sc["employee_employer_contribution_monthly"] * 12 * max(years_left, 0)
-
-            # ---------- PPF (field names remain same) ----------
-            elif category.lower() == "ppf" and sc["current_value"]!=0 and sc["annual_contribution"]!=0:
-                # PPF doesn't have lock_in_end_year, assume 15-year lock-in from current year 
-                years_left = retirement_age - current_age  # Standard PPF lock-in period is 15 years but here we consider the left years are upto the retirement age.
-                fv = ppf_future_value(
-                        sc["current_value"],
-                        sc["annual_contribution"],
-                        sc["interest_rate"],
-                        years_left) 
-                invested = sc["current_value"]+sc["annual_contribution"]*years_left
-
-            # ---------- NPS (UPDATED field names) ----------
-            elif category.lower() == "nps" and sc["current_value"]!=0 and sc["monthly_contribution"]!=0: 
-                # Calculate months left until maturity year 
-                months_left = max((sc["maturity_year"] - today.year) * 12, 0)
-                fv = nps_future_value( 
-                        sc["current_value"],
-                        sc["monthly_contribution"],
-                        sc["expected_corpus_growth_rate"],
-                        months_left) 
-                invested = sc["current_value"] + sc["monthly_contribution"] * months_left
-
-            elif category.lower()=='other' and sc['monthly_investment']>0:
-                category=sc['scheme_name'] 
-                invested, fv=calculate_investment_details(sc)
-
-            else: 
-                # Skip unknown categories gracefully
+            balance = float(sc.get("current_value") or 0)
+            kind = category.lower()
+            if kind == "epf":
+                monthly = float(sc.get("employee_employer_contribution_monthly") or 0)
+                invested = balance + monthly * 12 * years
+                fv = epf_future_value(balance, monthly, sc.get("interest_rate", .085), years)
+            elif kind == "ppf":
+                annual = float(sc.get("annual_contribution") or 0)
+                invested = balance + annual * years
+                fv = ppf_future_value(balance, annual, sc.get("interest_rate", .075), years)
+            elif kind == "nps":
+                monthly = float(sc.get("monthly_contribution") or 0)
+                rate = sc.get("expected_corpus_growth_rate", .10)
+                match = re.search(r"(?:19|20|21)[0-9]{2}", str(sc.get("maturity_year") or ""))
+                maturity = int(match.group()) if match else retirement_year
+                months = 12 * max(0, min(maturity, retirement_year) - today.year)
+                invested = balance + monthly * months
+                fv = nps_future_value(balance, monthly, rate, months)
+                if maturity > retirement_year:
+                    # Contributions stop at retirement. Locked balances are
+                    # displayed separately and cannot pay retirement income yet.
+                    deferred_nps.append({
+                        "scheme_no": i, "maturity_year": maturity,
+                        "at_retirement": fv,
+                        "at_maturity": nps_future_value(fv, 0, rate, 12 * (maturity - retirement_year)),
+                    })
+                    continue
+            elif kind == "other" and sc.get("monthly_investment", 0) > 0:
+                category = sc["scheme_name"]
+                invested, fv = calculate_investment_details(sc)
+            else:
+                continue
+            if not invested and not fv:
                 continue
 
             results[category].append({
@@ -320,6 +305,7 @@ def calculate_all_retirement_investments(state: ClientState):
             grand_total += cat_total
 
     retirement_schemes_fv={
+        "deferred_nps": deferred_nps,
         "schemes"         : dict(results),
         "category_totals" : category_totals,
         "grand_total"     : round(grand_total, 2)
@@ -328,6 +314,16 @@ def calculate_all_retirement_investments(state: ClientState):
     print(f"retirement schemes: {retirement_schemes_fv}\n")
     print("--------------------------"*6)
     return {"retirement_schemes_fv": retirement_schemes_fv}
+
+def _existing_sips_fv(investments, years):
+    """Value at retirement of the monthly SIPs the client already runs."""
+    total = 0.0
+    for row in investments.get("mutual_funds") or []:
+        rate = row.get("expected_annual_return")
+        total += fv_sip(float(row.get("sip_amount") or 0), float(rate if rate is not None else .10),
+                        int(max(0, years)) * 12)
+    return round(total, 2)
+
 
 def retirement_goal(state: ClientState):
     """
@@ -359,7 +355,7 @@ def retirement_goal(state: ClientState):
         }
 
     Purpose:
-        - Compares required vs. estimated retirement corpus to compute gaps or surplus.
+        - Compares required vs. estimated retirement corpus (schemes plus SIPs already running).
         - Builds a unified list of all goals (retirement, education, financial).
         - Standardizes each goal with common fields for downstream planning.
     """
@@ -375,61 +371,60 @@ def retirement_goal(state: ClientState):
     current_year=current_date.year
     years_to_retire = retirement_age - client_data3['client_data']['client_age']
 
-    if required_retirement_corpus>estimated_retirement_corpus:
-        result={} 
-        result['goal_name']="retirement"
-        result['target_corpus']=required_retirement_corpus 
-        result['corpus_needed']=required_retirement_corpus-estimated_retirement_corpus
-        result['corpus_gap']=required_retirement_corpus-estimated_retirement_corpus
-        result['target_year']= current_year + years_to_retire
-        if estimated_retirement_corpus>0:
-            result['funded_from']=[{'future_values_retirement_investments':estimated_retirement_corpus}]
-        else:      
-            result['funded_from']=[]
-        #result['sip_amount']=sip_amount
-        #result['sip_years']=client_data['client_data']['retirement_age']-(current_date.year-int(client_data['client_data']['date_of_birth'].split('-')[0]))
-        result['surplus']=0
-    
-    elif required_retirement_corpus==estimated_retirement_corpus:
+    # SIPs already running are deducted from the monthly surplus, so the money they
+    # build has to count somewhere. Airtable records no purpose: assume retirement.
+    existing_sips = _existing_sips_fv(client_data3.get('investment_details') or {}, years_to_retire)
 
-        result={}
-        result['goal_name']="retirement" 
-        result['target_corpus']=required_retirement_corpus
-        result['corpus_needed']=0 
-        result['corpus_gap']=0 
-        result['target_year']= current_year + years_to_retire
-        if estimated_retirement_corpus>0:
-            result['funded_from']=[{'future_values_retirement_investments':estimated_retirement_corpus}]
-        else: 
-            result['funded_from']=[]
-        #result['sip_amount']=0
-        #result['sip_years']=0
-        result['surplus']=0
-    
-    elif required_retirement_corpus<estimated_retirement_corpus: 
-#         print(f""" 
-#              required retirement corpus: {required_retirement_corpus} \n estimated retirement corpus: {estimated_retirement_corpus} \n
-#              retirement_gap = 0, \n surplus_corpus: {estimated_retirement_corpus-required_retirement_corpus}
-# """)
-        result={}
-        result['goal_name']="retirement"
-        result['target_corpus']=required_retirement_corpus
-        result['corpus_needed']=0
-        result['corpus_gap']=0
-        result['target_year']= current_year + years_to_retire
-        if estimated_retirement_corpus>0:
-            result['funded_from']=[{'future_values_retirement_investments':estimated_retirement_corpus}]
-        else: 
-            result['funded_from']=[]
-        #result['sip_amount']=0
-        #result['sip_years']=0
-        result['surplus']=estimated_retirement_corpus-required_retirement_corpus
-    
+    difference = required_retirement_corpus - estimated_retirement_corpus - existing_sips
+    result = {
+        'goal_name': "retirement",
+        'target_corpus': required_retirement_corpus,
+        'corpus_needed': max(0, difference),
+        'corpus_gap': max(0, difference),
+        'target_year': current_year + years_to_retire,
+        'funded_from': [],
+        'surplus': max(0, -difference),
+    }
+    if estimated_retirement_corpus > 0:
+        result['funded_from'].append({'future_values_retirement_investments': estimated_retirement_corpus})
+    if existing_sips > 0:
+        result['funded_from'].append({'future_values_existing_sips': existing_sips})
+
     retirement_goal=[result]
 
     print(f"retirement_goal: {retirement_goal}\n")
     print("--------------------------"*6)
     return {'retirement_goal': retirement_goal}
+
+
+def _remaining_liquid_share(state):
+    """The planner draws from a pooled balance, without individual sale lots.
+    Attribute withdrawals proportionally across the original holdings.
+    """
+    allocation = state.get("optimal_goal_allocation") or {}
+    opening = state.get("liquid_pool")
+    if opening is None:
+        # Legacy snapshots may have balances only in the investment rows.
+        inv = state.get("client_data", {}).get("investment_details", {})
+        opening = sum(float(row.get("current_value") or 0) for row in inv.get("mutual_funds", []))
+        opening += sum(float(row.get("principal_amount") or 0) for row in inv.get("fixed_deposits", []))
+        if not opening and "ending_liquid_pool" not in allocation:
+            return 1.0
+    if opening <= 0:
+        return 0.0
+    used = sum(float(source.get("principal_used_today") or 0)
+               for goal in allocation.get("goals", [])
+               for source in goal.get("funded_from", []))
+    used += float((state.get("optimal_loan_allocation") or {}).get("allocated_lump_sum") or 0)
+    # Cap at the selected scenario's ending balance, allowing for rounding.
+    remaining = min(opening - used, float(allocation.get("ending_liquid_pool", opening)))
+    return min(1.0, max(0.0, remaining / opening))
+
+
+def _remaining_funds_fv(investments, share, years):
+    return sum(calculate_future_value(float(row.get("current_value") or 0) * share,
+                                      float(row["expected_annual_return"] if row.get("expected_annual_return") is not None else .10), years)
+               for row in investments.get("mutual_funds") or [])
 
 
 def wealth_at_retirement(state: ClientState):
@@ -439,6 +434,7 @@ def wealth_at_retirement(state: ClientState):
     Combines the future values of every corpus-building source at the
     retirement year and returns a breakdown alongside the grand total:
         - Retirement schemes (EPF / PPF / NPS) from retirement_schemes_fv
+        - Existing mutual fund holdings left after allocation, and SIPs already running
         - Fixed deposits compounded to retirement
         - Real estate grown at 3% p.a. to retirement
         - Leftover ESOP/RSU pools (after goal allocation) grown to retirement
@@ -482,17 +478,18 @@ def wealth_at_retirement(state: ClientState):
     nps_rate = f"{ret_investments.get('nps', [{}])[0].get('expected_corpus_growth_rate', 0.10) * 100:.1f}%" if ret_investments.get('nps') else "10%"
 
     # ── 2. Fixed Deposits ────────────────────────────────────────────────
-    fd_fv   = 0
-    fd_rate = "-"
-    for asset in state.get('liquid_assets', []):
-        if 'fixed_deposits' in asset:
-            fd = asset['fixed_deposits']
-            principal  = fd.get('principal_amount', 0)
-            rate       = fd.get('interest_rate', 0.065)
-            fd_fv     += principal * ((1 + rate) ** years_to_ret)
-            fd_rate    = f"{rate * 100:.1f}%"
+    share = _remaining_liquid_share(state)
+    existing_mf_fv = _remaining_funds_fv(invest_detail, share, years_to_ret)
+    existing_sips_fv = _existing_sips_fv(invest_detail, years_to_ret)
+    fd_fv = fd_income = 0.0
+    deposits = [a["fixed_deposits"] for a in state.get("liquid_assets", []) if "fixed_deposits" in a]
+    for fd in deposits or invest_detail.get("fixed_deposits", []):
+        rate = float(fd.get("interest_rate", .065))
+        value = calculate_future_value(float(fd.get("principal_amount") or 0) * share, rate, years_to_ret)
+        fd_fv += value
+        fd_income += value * rate
+    fd_rate = f"{fd_income / fd_fv:.3%}" if fd_fv else "-"
 
-    # ── 3. Real Estate (3% p.a. growth to retirement) ────────────────────
     real_estate_fv  = 0
     for asset in state.get('fixed_assets', []):
         if 'real_estate_investment' in asset:
@@ -520,8 +517,23 @@ def wealth_at_retirement(state: ClientState):
     esop_fv = calculate_future_value(esop_remaining, esop_rate, years_to_ret) if esop_remaining > 0 else 0.0
 
     rsu_rate = get_rsu_growth_rate(invest_detail)
-    rsu_remaining = sum(float(p.get('rsu_remaining', 0) or 0) for p in rsu_portfolio)
-    rsu_fv = calculate_future_value(rsu_remaining, rsu_rate, years_to_ret) if rsu_remaining > 0 else 0.0
+    rsu_fv = 0.0
+    for portfolio in rsu_portfolio:
+        tranches = portfolio.get("tranches")
+        if not tranches:  # Legacy snapshots store only today's residual value.
+            remaining = float(portfolio.get("rsu_remaining") or 0)
+            rsu_fv += calculate_future_value(max(0, remaining), rsu_rate, years_to_ret)
+            continue
+        consumed = float(portfolio.get("rsu_total_consumed") or 0)
+        for tranche in sorted(tranches, key=lambda t: t["year"]):
+            if tranche["year"] > retirement_year:
+                break
+            # Tranches already include growth to vesting. Consume oldest first.
+            usable = float(tranche["tranche_value_inr"]) * 0.60
+            spent = min(consumed, usable)
+            consumed -= spent
+            years = min(years_to_ret, retirement_year - tranche["year"])
+            rsu_fv += calculate_future_value(usable - spent, rsu_rate, years)
 
     # ── 4. SIP / Lumpsum / Freed-SIP contributions for Retirement ────────
     sip_fv_retirement       = 0   # sip_from_surplus / sip_from_partial_surplus only
@@ -532,7 +544,16 @@ def wealth_at_retirement(state: ClientState):
         if goal.get('goal_name', '').strip().lower() == 'retirement':
             for fund in goal.get('funded_from', []):
                 ftype = fund.get('type', '')
-                fv    = fund.get('fv_contribution', 0)
+                fv = fund.get('fv_contribution', 0)
+                # Older saved allocations could postpone retirement. Reprice
+                # those sources at retirement before deriving the income base.
+                if (fund.get("to_year") or retirement_year) > retirement_year:
+                    years = max(0, retirement_year - (fund.get("from_year") or date.today().year))
+                    rate = _parse_rate_string(fund.get("rate"), 0)
+                    if "monthly" in fund:
+                        fv = fv_sip(fund["monthly"], rate, years * 12)
+                    else:
+                        fv = calculate_future_value(fund.get("principal_used_today", 0), rate, years)
                 if ftype in ('sip_from_surplus', 'sip_from_partial_surplus'):
                     sip_fv_retirement += fv
                 elif ftype == 'freed_sip':
@@ -541,7 +562,7 @@ def wealth_at_retirement(state: ClientState):
                     lumpsum_fv_retirement += fv
 
     # ── 5. Aggregate totals ──────────────────────────────────────────────
-    total_corpus = (fd_fv + epf_fv + ppf_fv + nps_fv + real_estate_fv
+    total_corpus = (fd_fv + existing_mf_fv + existing_sips_fv + epf_fv + ppf_fv + nps_fv + real_estate_fv
                     + sip_fv_retirement + freed_sip_fv_retirement + lumpsum_fv_retirement
                     + esop_fv + rsu_fv)
 
@@ -549,7 +570,10 @@ def wealth_at_retirement(state: ClientState):
         "epf":         {"future_value": round(epf_fv, 2),                 "rate": epf_rate},
         "ppf":         {"future_value": round(ppf_fv, 2),                 "rate": ppf_rate},
         "nps":         {"future_value": round(nps_fv, 2),                 "rate": nps_rate},
-        "fixed_deposits": {"future_value": round(fd_fv, 2),              "rate": fd_rate},
+        "fixed_deposits": {"future_value": round(fd_fv, 2), "rate": fd_rate,
+                           "annual_income": round(fd_income, 2)},
+        "mutual_funds": {"future_value": round(existing_mf_fv, 2), "rate": "-"},
+        "existing_sips": {"future_value": round(existing_sips_fv, 2), "rate": "-"},
         "real_estate": {"future_value": round(real_estate_fv, 2),        "rate": "3.0%"},
         "esop":        {"future_value": round(esop_fv, 2),               "rate": f"{esop_rate * 100:.1f}%"},
         "rsu":         {"future_value": round(rsu_fv, 2),                "rate": f"{rsu_rate * 100:.1f}%"},
@@ -560,6 +584,7 @@ def wealth_at_retirement(state: ClientState):
 
     wealth = {
         "retirement_year": retirement_year,
+        "remaining_liquid_share": share,
         "breakdown":       wealth_breakdown,
         "total_corpus":    round(total_corpus, 2),
     }
@@ -576,9 +601,7 @@ def calculate_retirement_annuity(state: ClientState):
     principal?
 
     Corpus base is `wealth_at_retirement.breakdown` — the single source of truth.
-    Every bucket there is already grown to the retirement year, so nothing is
-    re-compounded here. The one exception is existing mutual-fund holdings, which
-    have no bucket in the breakdown and are still projected from investment_details.
+    Existing holdings are valued only on the residual principal after allocation.
 
     Priority order: ESOP → RSU → rental/other → FD → EPF/PPF → NPS → MF.
     SIP, freed-EMI and lumpsum are merged into the MF row (all MF-invested).
@@ -652,7 +675,7 @@ def calculate_retirement_annuity(state: ClientState):
     fd_fv = _bucket_fv("fixed_deposits")
     fd_rate_str = (breakdown.get("fixed_deposits") or {}).get("rate", "6.5%")
     fd_rate = _parse_rate_string(fd_rate_str, 0.065)
-    fd_income = fd_fv * fd_rate
+    fd_income = (breakdown.get("fixed_deposits") or {}).get("annual_income", fd_fv * fd_rate)
 
     # ── 5. Retirement schemes (EPF / PPF / NPS) ─────────────────────────────
     epf_ppf_fv = _bucket_fv("epf") + _bucket_fv("ppf")
@@ -663,21 +686,14 @@ def calculate_retirement_annuity(state: ClientState):
     nps_rate = POST_RETIREMENT_YIELD_RATES["nps"]
     nps_income = nps_fv * nps_rate
 
-    # ── 6. Mutual funds — existing holdings + SIP + freed-EMI + lumpsum ─────
-    # Merged into one row: all four are MF-invested and share a single rate.
-    # Existing MF holdings have no bucket in wealth_at_retirement, so they are
-    # still compounded from investment_details here.
-    existing_mf_fv = sum(
-        calculate_future_value(
-            float(mf.get("current_value", 0) or 0),
-            float(mf.get("expected_annual_return", 0.10) or 0.10),
-            years_to_ret,
-        )
-        for mf in (invest.get("mutual_funds") or [])
-        if float(mf.get("current_value", 0) or 0) > 0
-    )
+    # ── 6. Mutual funds — existing holdings and SIPs + SIP + freed-EMI + lumpsum
+    # Merged into one row: all are MF-invested and share a single rate.
+    # New snapshots carry the residual amount, including explicit zero.
+    existing_mf_fv = (_bucket_fv("mutual_funds") if "mutual_funds" in breakdown else
+                      _remaining_funds_fv(invest, _remaining_liquid_share(state), years_to_ret))
     mf_fv = (
         existing_mf_fv
+        + _bucket_fv("existing_sips")
         + _bucket_fv("sip")
         + _bucket_fv("freed_sip")
         + _bucket_fv("lumpsum")

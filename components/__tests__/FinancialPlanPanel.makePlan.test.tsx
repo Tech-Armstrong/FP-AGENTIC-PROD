@@ -22,6 +22,7 @@ const baseSummary: PlanSummary = {
 const educationBlocks: EducationChildBlock[] = [
   {
     name: "Aarav",
+    airtableSlot: 1,
     age: 10,
     hasPg: true,
     ug: {

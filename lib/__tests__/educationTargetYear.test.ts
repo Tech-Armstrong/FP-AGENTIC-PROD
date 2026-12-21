@@ -47,9 +47,11 @@ describe("educationTargetYear parity with backend", () => {
   it("MBBS + MD", () => {
     const t = computeEducationTargetYears(child("MBBS", "MD"), CHILD_DOB);
     expect(t.ug_duration).toBe(5);
-    expect(t.ug_target_year).toBe(UG_START + 5);
+    expect(t.ug_target_year).toBe(UG_START);
+    expect(t.ug_end_year).toBe(UG_START + 5);
     expect(t.pg_duration).toBe(3);
-    expect(t.pg_target_year).toBe(UG_START + 5 + 3);
+    expect(t.pg_target_year).toBe(UG_START + 5);
+    expect(t.pg_end_year).toBe(UG_START + 5 + 3);
   });
 
   it("BTech / BCom / BBA UG durations", () => {
@@ -60,14 +62,18 @@ describe("educationTargetYear parity with backend", () => {
 
   it("BCom + MBA", () => {
     const t = computeEducationTargetYears(child("BCom", "MBA"), CHILD_DOB);
-    expect(t.ug_target_year).toBe(UG_START + 3);
-    expect(t.pg_target_year).toBe(UG_START + 3 + 2);
+    expect(t.ug_target_year).toBe(UG_START);
+    expect(t.ug_end_year).toBe(UG_START + 3);
+    expect(t.pg_target_year).toBe(UG_START + 3);
+    expect(t.pg_end_year).toBe(UG_START + 3 + 2);
   });
 
   it("Engineering + MTech", () => {
     const t = computeEducationTargetYears(child("B.Tech", "M.Tech"), CHILD_DOB);
-    expect(t.ug_target_year).toBe(UG_START + 4);
-    expect(t.pg_target_year).toBe(UG_START + 4 + 2);
+    expect(t.ug_target_year).toBe(UG_START);
+    expect(t.ug_end_year).toBe(UG_START + 4);
+    expect(t.pg_target_year).toBe(UG_START + 4);
+    expect(t.pg_end_year).toBe(UG_START + 4 + 2);
   });
 
   it("NA — no PG target", () => {
@@ -82,7 +88,8 @@ describe("educationTargetYear parity with backend", () => {
       CHILD_DOB,
     );
     expect(t.ug_duration).toBe(6);
-    expect(t.ug_target_year).toBe(UG_START + 6);
+    expect(t.ug_target_year).toBe(UG_START);
+    expect(t.ug_end_year).toBe(UG_START + 6);
   });
 
   it("PG Other uses course_duration_pg from Airtable", () => {
@@ -91,7 +98,8 @@ describe("educationTargetYear parity with backend", () => {
       CHILD_DOB,
     );
     expect(t.pg_duration).toBe(2);
-    expect(t.pg_target_year).toBe(UG_START + 4 + 2);
+    expect(t.pg_target_year).toBe(UG_START + 4);
+    expect(t.pg_end_year).toBe(UG_START + 4 + 2);
   });
 
   it("Other with empty Airtable duration defaults to 4", () => {
@@ -99,7 +107,11 @@ describe("educationTargetYear parity with backend", () => {
     expect(t.ug_duration).toBe(DEFAULT_UG_DURATION);
   });
 
-  it("known stream ignores Airtable duration field", () => {
+  it("accepts an explicit duration for a known course", () => {
+    expect(resolveDuration("MBBS", 6, 4)).toBe(6);
+  });
+
+  it("falls back to the course duration for an implausible override", () => {
     const t = computeEducationTargetYears(
       child("MBBS", "MD", "Domestic", { courseDurationUg: 99 }),
       CHILD_DOB,
@@ -116,26 +128,12 @@ describe("educationTargetYear parity with backend", () => {
 
 describe("formatEducationTargetYearCell", () => {
   it("shows UG only for NA", () => {
-    const text = formatEducationTargetYearCell({
-      ug_duration: 4,
-      ug_start_year: UG_START,
-      ug_target_year: UG_START + 4,
-      pg_stream: "NA",
-      pg_duration: 0,
-      pg_target_year: null,
-    });
-    expect(text).toBe(`UG ${UG_START + 4} · PG —`);
+    const text = formatEducationTargetYearCell(computeEducationTargetYears(child("B.Tech", "NA"), CHILD_DOB));
+    expect(text).toBe(`UG ${UG_START} · PG —`);
   });
 
   it("shows UG and PG years", () => {
-    const text = formatEducationTargetYearCell({
-      ug_duration: 5,
-      ug_start_year: UG_START,
-      ug_target_year: UG_START + 5,
-      pg_stream: "MD",
-      pg_duration: 3,
-      pg_target_year: UG_START + 8,
-    });
-    expect(text).toBe(`UG ${UG_START + 5} · PG ${UG_START + 8}`);
+    const text = formatEducationTargetYearCell(computeEducationTargetYears(child("MBBS", "MD"), CHILD_DOB));
+    expect(text).toBe(`UG ${UG_START} · PG ${UG_START + 5}`);
   });
 });

@@ -36,6 +36,21 @@ def _base_state(*, goals: list[dict], education_summary: list[dict] | None = Non
     }
 
 
+def test_preview_uses_final_allocation_including_zero_gap():
+    payload = {"education_planning_summary": [
+        {"name": "Anu Roy", "type": "UG", "final_gap": 5000000},
+        {"name": "Anu Roy", "type": "PG", "final_gap": 2500000},
+    ]}
+    state = {"optimal_goal_allocation": {"goals": [
+        {"goal_name": "Anu Roy UG", "corpus_gap": 750000, "funded_from": [{"type": "sip_from_surplus"}]},
+        {"goal_name": "Anu Roy PG", "corpus_gap": 0},
+    ]}}
+    state["client_data"] = payload
+    preview, = summarize_plan_state(state)["education_planning_preview"]
+    assert (preview["ug_corpus_gap"], preview["ug_status"]) == (750000, "partial")
+    assert (preview["pg_corpus_gap"], preview["pg_status"]) == (0, "funded")
+
+
 def test_goal_allocation_preview_includes_education_destination():
     state = _base_state(
         goals=[

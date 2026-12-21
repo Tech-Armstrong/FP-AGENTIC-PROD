@@ -4,6 +4,8 @@
 
 export const UG_START_AGE = 18;
 export const DEFAULT_UG_DURATION = 4;
+// Single course, not the combined UG and PG span. Mirror education_target_years.py.
+const MAX_COURSE_YEARS = 12;
 
 export const COURSE_DURATION: Record<string, number> = {
   BTECH: 4,
@@ -36,7 +38,7 @@ export type EducationChildInput = {
 export type EducationTargetYears = {
   ug_duration: number;
   ug_start_year: number;
-  /** Program end; equals ug_target_year (workflow funding year). */
+  /** Program end. Funding is due at the start. */
   ug_end_year: number;
   ug_target_year: number;
   pg_stream: unknown;
@@ -80,7 +82,7 @@ function isEmptyDuration(value: unknown): boolean {
 function positiveAirtableDuration(value: unknown): number | null {
   if (isEmptyDuration(value)) return null;
   const parsed = parseDuration(value, 0);
-  return parsed > 0 ? parsed : null;
+  return parsed > 0 && parsed <= MAX_COURSE_YEARS ? parsed : null;
 }
 
 export function resolveDuration(
@@ -141,8 +143,8 @@ export function computeEducationTargetYears(
   const pgDestination = field(child, "postGraduationDestination", "post_graduation_destination");
 
   const ugDuration = resolveDuration(ugStream, ugOtherDuration(child), DEFAULT_UG_DURATION);
-  const ugTargetYear = ugStartYear + ugDuration;
-  const ugEndYear = ugTargetYear;
+  const ugTargetYear = ugStartYear;
+  const ugEndYear = ugStartYear + ugDuration;
 
   let pgDuration = resolveDuration(pgStream, pgOtherDuration(child), DEFAULT_UG_DURATION);
 
@@ -155,9 +157,9 @@ export function computeEducationTargetYears(
       .trim()
       .toUpperCase();
     if (dest && dest !== "NA" && dest !== "NONE") {
-      pgTargetYear = ugTargetYear;
+      pgTargetYear = ugEndYear;
       pgStartYear = pgTargetYear;
-      pgEndYear = ugTargetYear + pgDuration;
+      pgEndYear = ugEndYear + pgDuration;
       pgProgramEndYear = pgEndYear;
     } else {
       pgDuration = 0;

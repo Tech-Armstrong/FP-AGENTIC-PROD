@@ -51,7 +51,8 @@ llm_azure = AzureChatOpenAI(
     azure_endpoint=AZURE_API_BASE,  # AZURE_API_BASE
     api_version=AZURE_API_VERSION,  # AZURE_API_VERSION
     deployment_name=AZURE_DEPLOYMENT_NAME,  # AZURE_DEPLOYMENT_NAME
-    temperature=0  # Optional
+    max_retries=4,
+    temperature=0
 )
 
 def risk_appetite_assessment(state: ClientState): 
@@ -275,7 +276,7 @@ def goal_order_prompt(goals: list, suggestion: list, note: str = "") -> dict:
             "priority_score": s.get("priority_score"),
             "suggested_rank": rank,
             # plan_goals treats a goal within 10% of its target as met and skips it
-            "mostly_funded": needed <= 0.1 * target,
+            "mostly_funded": 0 < needed <= 0.1 * target,
         })
     return {"type": "goal_order", "goals": rows, "note": note or ""}
 
@@ -317,7 +318,7 @@ def goal_prioritization(state: ClientState):
     sip_goals = []
     current_year = date.today().year
     for goal in sorted_goals:
-        if goal['corpus_needed'] > 0.1 * goal['target_corpus']:
+        if state.get('monthly_surplus', 0) > 0 and goal['corpus_needed'] > 0.1 * goal['target_corpus']:
             months = (goal['target_year'] - current_year) * 12
             amt = sip_required(goal['corpus_needed'], 0.09, months) if months > 0 else None
             sip_goals.append({'goal_name': goal['goal_name'], 'target_year': goal['target_year'],

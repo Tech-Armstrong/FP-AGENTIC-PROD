@@ -1,0 +1,24 @@
+{
+  "fixed": [
+    "real_estate",
+    "bonds",
+    "pms_aif",
+    "esops",
+    "ncd_govt"
+  ],
+  "liquid": [
+    "mutual_funds",
+    "direct_equity",
+    "fixed_deposits",
+    "gold",
+    "reits",
+    "other_investments"
+  ],
+  "retirement": [
+    "epf",
+    "ppf",
+    "nps",
+    "ssy",
+    "ulip"
+  ]
+}

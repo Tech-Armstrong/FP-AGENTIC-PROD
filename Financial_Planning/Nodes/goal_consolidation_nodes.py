@@ -15,6 +15,9 @@ from Financial_Planning.Models.client_data_state import ClientState
 from datetime import datetime, date
 from Financial_Planning.Utilities.utility_functions import (calculate_future_value, remaining_tenure, _add_months)
 
+GOAL_INFLATION = 0.06
+
+
 def goals_future_value(state: ClientState):  # calculate the actual goal gap and allocating surplus for all the financial goals mentioned 
     """
     Calculates the future value of savings and required capital for each financial goal, 
@@ -64,7 +67,7 @@ def goals_future_value(state: ClientState):  # calculate the actual goal gap and
     for goal in goals:
         if goal['target_year']-current_date.year >= 0:            # target year should not be less than current year
             future_value_of_saved=calculate_future_value(goal.get('amount_saved_for_goal',0), 0.09, goal['target_year']-current_date.year )
-            capital_required_at_target_year=calculate_future_value(goal['capital_required_today'], 0.06, goal['target_year']-current_date.year)
+            capital_required_at_target_year=calculate_future_value(goal['capital_required_today'], GOAL_INFLATION, goal['target_year']-current_date.year)
             goal['future_value_of_saved_amount']=future_value_of_saved
             if future_value_of_saved>0:
                 goal['funded_from']=[{'future_value_of_allocated_funds': future_value_of_saved}]
@@ -74,31 +77,16 @@ def goals_future_value(state: ClientState):  # calculate the actual goal gap and
 
     for goal in goals:
         
-        goal_gap=goal['capital_required_at_target_year']-goal['future_value_of_saved_amount']
-        if goal_gap>0:
-            if surplus>0: 
-                #print(f"considering the surplus collected from previous goals: {surplus}, the new gap is: {goal_gap}")
-                goal_gap=goal_gap-surplus 
-                goal['goal_gap']=goal_gap 
-                goal['funded_from'].append({'surplus_from_previous_goal': surplus})
-                # sip_required=calculate_required_sip(goal_gap,0.09, goal['target_year']-current_date.year)
-                # goal['sip_required']=sip_required
-                # goal['sip_month']=int((goal['target_year']-current_date.year)*12)
-            else: 
-                goal['goal_gap']=goal_gap
-                # sip_required=calculate_required_sip(goal_gap,0.09, goal['target_year']-current_date.year)
-                # goal['sip_required']=sip_required
-                # goal['sip_month']=int((goal['target_year']-current_date.year)*12)
-        elif goal_gap==0: 
-            goal['goal_gap']=0
-            # goal['sip_required']=0
-            # goal['sip_month']=int((goal['target_year']-current_date.year)*12)
-        elif goal_gap<0: 
-            goal['goal_gap']=0 
-            # goal['sip_required']=0  
-            # goal['sip_month']=int((goal['target_year']-current_date.year)*12)
-            surplus+= -1*goal_gap  
- 
+        gap = goal['capital_required_at_target_year'] - goal['future_value_of_saved_amount']
+        if gap < 0:
+            surplus += -gap
+        elif surplus > 0 and gap > 0:
+            applied = min(gap, surplus)
+            surplus -= applied
+            gap -= applied
+            goal.setdefault('funded_from', []).append({'surplus_from_previous_goal': applied})
+        goal['goal_gap'] = max(0, gap)
+
     for goal in client_data['financial_goals']: 
         financial_goals.append({'goal_name': goal['goal_name'] ,'target_corpus': goal['capital_required_at_target_year'], 'corpus_needed': goal['goal_gap'], 'corpus_gap': goal['goal_gap'], 'funded_from': goal.get('funded_from',[]),'target_year': goal['target_year'] })
     

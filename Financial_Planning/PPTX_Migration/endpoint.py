@@ -57,12 +57,14 @@ def generate_ppt_v2(req: PptV2Request) -> Response:
     else:
         content, media, ext = deck.pptx, PPTX_MEDIA_TYPE, "pptx"
     c = deck.commentary
+    reasons = c.get("fallback", {})
+    protected = sum(reason == "calculated plan statement" for reason in reasons.values())
     return Response(
         content=content,
         media_type=media,
         headers={
             "Content-Disposition": f'attachment; filename="{deck.name}_goal_based_plan.{ext}"',
             "X-Deck-Commentary": f"{c.get('mode', 'template')}; llm={len(c.get('llm', []))}; "
-                                 f"fallback={len(c.get('fallback', {}))}",
+                                 f"fallback={len(reasons) - protected}; protected={protected}",
         },
     )

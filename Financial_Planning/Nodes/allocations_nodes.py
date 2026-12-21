@@ -13,10 +13,12 @@ What this file contains and processes:
 
 # allocation nodes: plan_goals, plan_prepayments, choose_optimal_strategy
 from Financial_Planning.Models.client_data_state import ClientState
+from Financial_Planning.Nodes.goal_consolidation_nodes import GOAL_INFLATION
 from datetime import datetime, date
 from Financial_Planning.Utilities.utility_functions import (apply_lumpsum_to_goal, apply_freed_sip_to_goal, apply_surplus_sip_to_goal, remaining_tenure, _add_months, calculate_future_value,
                                                          max_extra_payment, total_interest, _freed_by_year, _safe, sip_required, stepup_sip_required, recommend_stepup_sip_for_gap, calculate_ssy_future_value)
 import copy
+import math
 import pickle 
 import os
 import sys  
@@ -175,6 +177,105 @@ def project_ssy_accounts(state, ssy_tracker, goal_results, ssy_interest_rate=0.0
     return projections
 
 
+def _available_releases(schedule, monthly_balance, current_year, retirement_year):
+    """An EMI ending first repairs the recurring deficit. Only the rest can fund SIPs."""
+    deficit = max(0, -monthly_balance)
+    available, absorbed = {}, {}
+    for year, amount in sorted(dict(schedule).items(), key=lambda item: int(item[0])):
+        year = max(current_year, int(year))
+        if year >= retirement_year:
+            continue
+        amount = max(0, float(amount))
+        cover = min(deficit, amount)
+        deficit -= cover
+        if cover:
+            absorbed[year] = absorbed.get(year, 0) + cover
+        if amount > cover:
+            available[year] = available.get(year, 0) + math.floor(amount - cover)
+    return available, absorbed
+
+
+def _deficit_reserve(monthly_balance, absorbed, current_year, retirement_year):
+    """Savings needed to pay the monthly deficit until retirement, with no growth.
+
+    EMI releases shrink the deficit on whole-year boundaries, like goal SIPs, so
+    this rounds up by less than a year for each loan.
+    """
+    deficit, total = max(0, -monthly_balance), 0
+    for year in range(current_year, retirement_year):
+        deficit = max(0, deficit - absorbed.get(year, 0))
+        total += 12 * deficit
+    return round(total)
+
+
+def _report_gap(goal, budget, year):
+    """Reconcile the final sources once, after SSY, ESOP and RSU allocation."""
+    sources = goal['funded_from']
+    supplied = sum(f.get('fv_contribution', f.get('amount_used', 0)) for f in sources)
+    gap = max(0, round(goal['corpus_needed'] - supplied))
+    goal['corpus_gap'] = gap
+    if isinstance(goal.get('note'), dict) and goal['note'].get('type') == 'postponed':
+        return
+    if not gap:
+        goal['filter'] = [{'type': 'funded'}]
+        goal['note'] = ['100% of the goal is funded.']
+        return
+    target = goal['target_corpus']
+    mostly = gap <= target * 0.10
+    status = 'mostly_funded' if mostly else 'partial_funded' if supplied or gap < target else 'unfunded'
+    goal['filter'] = [{'type': status}]
+    message = f"INR {gap:,.0f} remains to be funded."
+    if mostly:
+        message = "Mostly funded. " + message
+    elif budget <= 0:
+        message += "No monthly surplus is available for an additional SIP."
+    elif goal['target_year'] > year:
+        sip, when = recommend_stepup_sip_for_gap(gap, goal['target_year'], year, sources)
+        if sip > 0:
+            message += (f"Closing the gap would require an additional INR {sip:,.0f} monthly "
+                        f"at 8% with a 7% annual step-up {when}.")
+    goal['note'] = [message]
+
+
+def _reconcile_closures(goals, plans, months):
+    """Reprice only this scenario's retirement balances before allocating cash."""
+    from Financial_Planning.Loan_Prepayment.engine import amortise
+
+    active = []
+    for goal in goals:
+        closure = goal.get("loan_closure")
+        loan = goal.get("loan_ref")
+        if not closure or not loan or closure["loan_index"] >= len(plans):
+            active.append(goal)
+            continue
+        plan = plans[closure["loan_index"]]
+        payments = {}
+        for entry in plan.get("prepayment_schedule") or []:
+            month = entry["month"]
+            if month <= months:
+                payments[month] = payments.get(month, 0) + entry["amount"]
+        if payments:
+            schedule = amortise(loan["outstanding_balance"], loan["interest_rate"], loan["emi_amount"],
+                                payments=payments, treatment=plan.get("treatment") or "reduce_tenure")
+            if schedule.closed and schedule.close_month <= months:
+                continue
+            if len(schedule.balance) > months:
+                balance = round(schedule.balance[months], 2)
+                if balance < 1:
+                    continue
+                closure.update(balance_at_retirement=balance,
+                               emis_left=max(0, (schedule.close_month or months) - months),
+                               interest_saved=round(sum(schedule.interest[months + 1:]), 2))
+                for key in ("target_corpus", "corpus_needed", "corpus_gap", "capital_required_at_target_year"):
+                    goal[key] = balance
+        active.append(goal)
+    return active
+
+
+def _selected_closures(allocation):
+    return [g["loan_closure"] for g in allocation.get("goals", []) if g.get("loan_closure")]
+
+
 def plan_goals(state: ClientState):
     """
     Allocates available resources (liquid pool, monthly surplus, freed SIPs) 
@@ -192,12 +293,12 @@ def plan_goals(state: ClientState):
     print("Allocating Goals... \n") 
     updated_goals = copy.deepcopy(state['sorted_goals'])   #List[Dict[str, Any]],
     if state['EMI_allocated']: 
-        monthly_surplus_init = round(state['monthly_surplus'] - state['used_monthly_surplus'][-1])
-        liquid_pool_init = round(state['liquid_pool']-state['used_liquid_surplus'][-1])
+        monthly_surplus_init = state['monthly_surplus'] - state['used_monthly_surplus'][-1]
+        liquid_pool_init = state['liquid_pool'] - state['used_liquid_surplus'][-1]
         freed_sip_init = state['freed_timeline'][-1] if state['freed_timeline']!=[] else []
     else: 
-        monthly_surplus_init = round(state['monthly_surplus'])
-        liquid_pool_init = round(state['liquid_pool'])
+        monthly_surplus_init = state['monthly_surplus']
+        liquid_pool_init = state['liquid_pool']
         freed_sip_init =  state['freed_timeline'][0] if state['freed_timeline']!=[] else []    #Dict[int, float],
     near_term_years = 2  
     retirement_age=state['client_data']['client_data']['retirement_age']
@@ -282,13 +383,11 @@ def plan_goals(state: ClientState):
                             # Full maturity reached - remaining balance available
                             available_amount = grown_balance
                             withdrawal_type = 'full_maturity_remaining'
-                            new_remaining = 0
                             print(f"SSY maturity reached for {child_name}. Remaining balance {round(grown_balance)} available for {goal['goal_name']}")
                         else:
                             # Goal is BEFORE maturity - CANNOT withdraw remaining balance
                             available_amount = 0
                             withdrawal_type = 'not_eligible_before_maturity'
-                            new_remaining = grown_balance
                             print(f"SSY remaining balance NOT available for {goal['goal_name']} - maturity in {maturity_year}, goal in {end_year}. Remaining {round(grown_balance)} locked until maturity.")
                         
                         total_fv_at_goal = grown_balance
@@ -309,7 +408,6 @@ def plan_goals(state: ClientState):
                         available_amount = ssy_result.get('available_amount', 0)
                         total_fv_at_goal = ssy_result.get('total_fv_at_goal', 0)
                         withdrawal_type = ssy_result.get('withdrawal_type')
-                        new_remaining = ssy_result.get('remaining_balance', 0)
                         maturity_date = ssy_result.get('maturity_date')
                         
                         if available_amount > 0:
@@ -322,14 +420,9 @@ def plan_goals(state: ClientState):
                         amount_to_use = min(available_amount, goal_gap)
                         goal_gap = goal_gap - amount_to_use
                         
-                        # Calculate actual remaining after this withdrawal
-                        if child_name not in ssy_tracker:
-                            # First withdrawal (partial_50) - remaining is the other 50%
-                            actual_remaining = new_remaining
-                        else:
-                            # Subsequent withdrawal (at maturity) - remaining is what's left
-                            actual_remaining = available_amount - amount_to_use
-                        
+                        # Eligibility caps the draw, not the balance left in the account.
+                        actual_remaining = max(0, total_fv_at_goal - amount_to_use)
+
                         funded_from.append({
                             'type': 'ssy_funds',
                             'source': f'SSY account of {child_name}',
@@ -372,25 +465,21 @@ def plan_goals(state: ClientState):
 
 
 
-    def filtered_freed_sip_for_goal(goal, freed_sip, retirement_year):
-        """
-        Return only relevant freed SIPs for a goal based on retirement year.
-        If the goal occurs after retirement, ignore all freed SIPs.
-        """
-
-        if goal["target_year"] > retirement_year:
-
-           return {}
-        return {year: amt for year, amt in freed_sip.items() if year < retirement_year}
-
-    monthly_surplus = float(monthly_surplus_init) 
-    liquid_pool = float(liquid_pool_init)
-    freed_sip = dict(freed_sip_init)  # year -> monthly freed at that year
-
-    current_date=datetime.today()
-    current_year=current_date.year
-    retirement_year=current_year+years_to_retire 
-    postponed=False 
+    if state["EMI_allocated"] and state.get("liability_allocation"):
+        plans = state["liability_allocation"][-1].get("per_loan", [])
+        updated_goals = _reconcile_closures(updated_goals, plans, max(0, years_to_retire * 12))
+    # Keep the signed deficit exact. Invest only whole rupees of positive cash.
+    monthly_surplus = math.floor(monthly_surplus_init) if monthly_surplus_init > 0 else monthly_surplus_init
+    liquid_pool = max(0, float(liquid_pool_init))
+    current_year = datetime.today().year
+    retirement_year = current_year + years_to_retire
+    freed_sip, deficit_coverage = _available_releases(
+        freed_sip_init, monthly_surplus, current_year, retirement_year)
+    # Savings that pay the monthly bills cannot also fund goals or prepayments.
+    deficit_reserve_needed = _deficit_reserve(
+        monthly_surplus, deficit_coverage, current_year, retirement_year)
+    deficit_reserve = min(liquid_pool, deficit_reserve_needed)
+    liquid_pool -= deficit_reserve
     EMI_allocation=False  
     results = [] 
     ssy_tracker = {}
@@ -400,7 +489,8 @@ def plan_goals(state: ClientState):
             "goal_name": g["goal_name"],
             "target_year": int(g["target_year"]),
             "target_corpus": g['target_corpus'],
-            "corpus_needed": round(float(g["corpus_needed"])),
+            # Round the outstanding gap only after subtracting projected funding.
+            "corpus_needed": float(g["corpus_needed"]),
             "corpus_gap": round(float(g["corpus_needed"])),
             "funded_from": [],
             "sourced_from": g['funded_from'],
@@ -408,8 +498,10 @@ def plan_goals(state: ClientState):
             'depriorized': False,
             'note': ["100 % of the goal is achieved"]
         } 
-        # currently if 90% of the goal is meet, we consider that particular goal is achieved and do not allocate further towards it. 
-        if goal["corpus_gap"] <= 0.1*goal['target_corpus']:  
+        if g.get("loan_closure"):
+            goal["loan_closure"] = g["loan_closure"]
+        # Within tolerance, move on without writing off the remaining gap.
+        if goal["corpus_gap"] <= 0.1*goal["target_corpus"]:
             results.append(goal)
             continue
 
@@ -417,12 +509,15 @@ def plan_goals(state: ClientState):
             max_postpone = 0
         elif goal['goal_name'].split(" ")[-1]=='PG':
             max_postpone = 0
-        elif goal['goal_name']=='Retirement':
-            max_postpone = 2 
+        elif goal['goal_name'] == 'Retirement' or is_loan_closure_goal(goal):
+            max_postpone = 0
         else: 
             max_postpone = 10
 
         achieved = False 
+        original_target = goal["target_corpus"]
+        original_need = goal["corpus_needed"]
+        first_attempt = None
         for postpone in range(0, max_postpone + 1):
             end_year = goal["target_year"] + postpone
             if end_year < current_year:
@@ -433,13 +528,21 @@ def plan_goals(state: ClientState):
                 })
                 continue
             
+            # Only ordinary goals use the intake inflation assumption. Keep the
+            # original funding credit fixed and reprice from the original date.
+            if postpone and goal["goal_name"] != "Retirement" and not is_loan_closure_goal(goal):
+                revised = calculate_future_value(original_target, GOAL_INFLATION, postpone)
+                goal["target_corpus"] = revised
+                goal["corpus_needed"] = round(original_need + revised - original_target)
             gap = round(goal["corpus_needed"])
             funded_from = []
             # apply_ssy_to_goal updates ssy_tracker in place. Like the local_*
             # copies below, an attempt that does not fund the goal must not
             # use up SSY, so the tracker is restored if this attempt fails.
             ssy_tracker_before_attempt = copy.deepcopy(ssy_tracker)
-            local_freed=filtered_freed_sip_for_goal(g,freed_sip,retirement_year)
+            local_freed = dict(freed_sip)
+            # No earned-income SIP can run past the retirement date.
+            sip_end = min(end_year, retirement_year)
             local_surplus = monthly_surplus
             local_liquid = liquid_pool
             
@@ -482,7 +585,7 @@ def plan_goals(state: ClientState):
                         with open(file, 'rb') as f: 
                             graduation_details=pickle.load(f) 
                         for edu in state['client_data']['education_planning']:
-                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('graduation_destination')=="International":
+                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('graduation_destination')=="International" and not float(edu.get("user_target_corpus_graduation") or 0):
                                 print(f"Due to gap of more than 10% in education corpus, the international graduation of {edu['name_of_kid']} is deprioritized to Domestic.")
                                 
                                 for grad_info in graduation_details: 
@@ -525,7 +628,7 @@ def plan_goals(state: ClientState):
                         with open(file, 'rb') as f: 
                             graduation_details=pickle.load(f) 
                         for edu in state['client_data']['education_planning']:
-                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('post_graduation_destination')=="International":
+                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('post_graduation_destination')=="International" and not float(edu.get("user_target_corpus_post_graduation") or 0):
                                 
                                 print(f"Due to gap of more than 10% in graduation corpus, international post graduation of {edu['name_of_kid']} is deprioritized to Domestic.")
                                 
@@ -544,11 +647,10 @@ def plan_goals(state: ClientState):
                 local_surplus = monthly_surplus
                 local_liquid = liquid_pool
 
-                gap_60=gap*0.6
-                gap_40=gap*0.4
-                gap,ssy_details = apply_ssy_to_goal(goal=goal,state=state,funded_from=funded_from,current_year=current_year,end_year=end_year,ssy_tracker=ssy_tracker)
-                if ssy_details:
-                        print(f"SSY details utilised for goal {goal['goal_name']}: {ssy_details}")
+                if goal['goal_name'].split()[-1] in ('UG', 'PG', 'Marriage'):
+                    gap, _ = apply_ssy_to_goal(goal, state, funded_from, current_year, end_year, ssy_tracker)
+                gap_60 = gap * 0.6
+                gap_40 = gap - gap_60
                 # 1) Apply Lumpsumm 
                 gap, local_liquid = apply_lumpsum_to_goal(gap_60, local_liquid, current_year, end_year, funded_from)
                 print(f"funded_from1: {funded_from} and gap1: {gap}")
@@ -556,12 +658,12 @@ def plan_goals(state: ClientState):
 
                 if gap > 0.1*round(float(goal["target_corpus"])) :  
                     # 2) Apply SIP from surplus
-                    gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap, local_surplus, current_year, end_year, funded_from, local_freed)
+                    gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap, local_surplus, current_year, sip_end, funded_from, local_freed)
                     print(f"funded_from2: {funded_from} and gap2: {gap}")
 
                 if gap > 0.1*round(float(goal["target_corpus"])):
                     # 3) Freed SIP  
-                    gap, local_freed = apply_freed_sip_to_goal(gap, local_freed, current_year, end_year, funded_from) 
+                    gap, local_freed = apply_freed_sip_to_goal(gap, local_freed, current_year, sip_end, funded_from)
                     print(f"funded_from3: {funded_from} and gap3: {gap}")
                     
                 if gap > 0.1*round(float(goal["target_corpus"])):
@@ -601,7 +703,7 @@ def plan_goals(state: ClientState):
                         with open(file, 'rb') as f:  
                             graduation_details=pickle.load(f) 
                         for edu in state['client_data']['education_planning']:
-                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('graduation_destination')=="International":
+                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('graduation_destination')=="International" and not float(edu.get("user_target_corpus_graduation") or 0):
                                 print(f"Due to gap of more than 10% in education corpus, the internaional graduation of {edu['name_of_kid']} is deprioritized to Domestic.")
                                 
                                 for grad_info in graduation_details: 
@@ -641,7 +743,7 @@ def plan_goals(state: ClientState):
                         with open(file, 'rb') as f: 
                             graduation_details=pickle.load(f) 
                         for edu in state['client_data']['education_planning']:
-                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('post_graduation_destination')=="International":
+                            if edu['name_of_kid'].split(" ")[0]==goal['goal_name'].split(" ")[0] and edu.get('post_graduation_destination')=="International" and not float(edu.get("user_target_corpus_post_graduation") or 0):
                                 
                                 print(f"Due to gap of more than 10% in education gap, international post graduation of {edu['name_of_kid']} is deprioritized to Domestic.")
                                 
@@ -677,12 +779,12 @@ def plan_goals(state: ClientState):
                 gap_60=gap if goal['goal_name']=='Retirement' else gap*0.6
 
                 # 1)  Surplus SIP
-                gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap_60, local_surplus, current_year, end_year, funded_from, local_freed)
+                gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap_60, local_surplus, current_year, sip_end, funded_from, local_freed)
                 gap=gap+gap_40 
 
                 # # 2) Freed SIP
                 if gap > 0.1*round(float(goal["target_corpus"])):
-                    gap, local_freed = apply_freed_sip_to_goal(gap, local_freed, current_year, end_year, funded_from)
+                    gap, local_freed = apply_freed_sip_to_goal(gap, local_freed, current_year, sip_end, funded_from)
                     
                 # 3 Lumpsum
                 if gap > 0.1*round(float(goal["target_corpus"])): 
@@ -690,89 +792,26 @@ def plan_goals(state: ClientState):
                     
                 #4 Surplus 
                 if gap > 0.1*round(float(goal["target_corpus"])): 
-                    gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap, local_surplus, current_year, end_year, funded_from, local_freed)
+                    gap, local_surplus, local_freed = apply_surplus_sip_to_goal(gap, local_surplus, current_year, sip_end, funded_from, local_freed)
                     
-            if goal['goal_name'].split(" ")[-1] in ('UG', 'PG'):
-                #if gap < goal['corpus_needed']: 
-                    if gap<=0.1*round(goal['target_corpus']):  
-                        goal['corpus_gap'] = 0 
-                        if goal['depriorized']:
-                            goal['note']=[f"DEPRIORITISED International education {100*round(1-abs(gap)/goal['target_corpus'])}% of {goal['goal_name'].split(" ")[0]}'s {goal['goal_name'].split(" ")[-1]} goal is achieved"]
-                        goal['note']=[f" {100*round((1-abs(gap)/goal['target_corpus']),1)}% of {goal['goal_name'].split(" ")[0]}'s {goal['goal_name'].split(" ")[-1]} goal is achieved"]
-                        goal['filter']=[{'type': 'funded'}]
-                        monthly_surplus = local_surplus 
-                        liquid_pool = local_liquid 
-                        freed_sip = local_freed
-                        achieved = True 
-                        goal["funded_from"].extend(funded_from)
-                        break
-                    else :  
-                        goal['corpus_gap'] = gap
-                        sip, sip_start_msg = recommend_stepup_sip_for_gap(
-                            gap, goal['target_year'], current_year, funded_from
-                        )
-                        if goal['depriorized']: 
-                             goal['note']=[f"DEPRIORITISED International education Corpus gap: {gap}, {round((1-abs(gap)/goal['target_corpus']),1)*100}% still remains for {goal['goal_name'].split(" ")[0]}'s {goal['goal_name'].split(" ")[-1]} goal. You will have to start SIP of {sip} monthly {sip_start_msg} to achieve this goal."]      
-                        #sip=stepup_sip_required(gap, 0.08,int((goal['target_year']- current_year)*12),0.07)
-                        #if goal['depriorized']: 
-                        #    goal['note']=[f"DEPRIORITISED International education Corpus gap: {gap}, {round((1-abs(gap)/goal['target_corpus']),1)*100}% still remains for {goal['goal_name'].split(" ")[0]}'s {goal['goal_name'].split(" ")[-1]} goal. You will have to start SIP of {sip} monthly from today inorder to achive this goal."]
-
-
-                        goal['note'] = [f"Corpus gap: {gap}, {round((gap/goal['corpus_needed'])*100, 2)}% still remains for {goal['goal_name'].split(' ')[0]}'s {goal['goal_name'].split(' ')[-1]} goal. You will have to start SIP of {sip} at 8%, with a annual step up of 7% {sip_start_msg}  inorder to achieve goal."]
-                        goal['filter']=[{'type': 'partial_funded'}] 
-                        monthly_surplus = local_surplus 
-                        liquid_pool = local_liquid
-                        freed_sip = local_freed
-                        achieved = True
-                        goal["funded_from"].extend(funded_from)
-                        break 
-            
-            elif goal['goal_name'] == 'Retirement':
-                if gap<=0.1*round(goal['target_corpus']):  
-                        
-                        goal['corpus_gap'] = 0  
-                        goal['note']=[f" {100*round(1-abs(gap)/goal['target_corpus'])}% of {goal['goal_name']} goal is achieved"]
-                        goal['filter']=[{'type': 'funded'}]
-                        monthly_surplus = local_surplus  
-                        liquid_pool = local_liquid
-                        freed_sip = local_freed
-                        achieved = True 
-                        goal["funded_from"].extend(funded_from)
-                        break 
-                elif postpone==2:    
-                        goal['corpus_gap'] = gap
-                        sip, sip_start_msg = recommend_stepup_sip_for_gap(
-                            gap, goal['target_year'], current_year, funded_from
-                        )
-                        
-                        goal['note'] = [f"Corpus gap: {gap}, {round((gap/goal['corpus_needed'])*100, 2)}% still remains for {goal['goal_name'].split(' ')[0]}'s {goal['goal_name'].split(' ')[-1]} goal. You will have to start SIP of {sip} at 8%, with a annual step up of 7% {sip_start_msg}  inorder to achieve goal."]
-                        goal['filter']=[{'type': 'postponed'}]
-                        monthly_surplus = local_surplus 
-                        liquid_pool = local_liquid 
-                        freed_sip = local_freed 
-                        achieved = True 
-                        goal["funded_from"].extend(funded_from)
-                        break 
-
-            elif gap <= round(0.1*goal['target_corpus']): 
-                goal['filter']=[{'type': 'funded'}]
-                # Commit local states since goal is achieved for this postponement
-                goal["corpus_gap"] = 0   
-                if postpone > 0:
-                    # mark postponed info once
-                    goal['note']= {"type": "postponed", "postponed_years": postpone, "from_year": goal["target_year"], "to_year": end_year} 
-                    goal['filter']=[{'type': 'postponed'}]
-                    postponed=True
-                    EMI_allocation=False
-                
+            # Accept a residual within tolerance for scheduling purposes only.
+            # Education, retirement and loan closures have fixed deadlines.
+            if gap <= 0.1 * goal["target_corpus"] or max_postpone == 0:
+                goal["corpus_gap"] = max(0, gap)
+                if postpone:
+                    goal["requested_target_corpus"] = original_target
+                    goal["note"] = {"type": "postponed", "postponed_years": postpone,
+                                    "from_year": goal["target_year"], "to_year": end_year}
+                    goal["filter"] = [{"type": "postponed"}]
+                elif gap > 0.1 * goal["target_corpus"]:
+                    goal["filter"] = [{"type": "partial_funded"}]
                 goal["funded_from"].extend(funded_from)
-
-                # Update global state
-                monthly_surplus = local_surplus
-                liquid_pool = local_liquid
-                freed_sip = local_freed
+                monthly_surplus, liquid_pool, freed_sip = local_surplus, local_liquid, local_freed
                 achieved = True
                 break
+
+            if postpone == 0:
+                first_attempt = (gap, local_surplus, local_liquid, local_freed, funded_from, copy.deepcopy(ssy_tracker))
             # else: try next postponement year -- this attempt failed, so undo
             # any SSY withdrawal it recorded (its funded_from is discarded too).
             ssy_tracker.clear()
@@ -780,18 +819,21 @@ def plan_goals(state: ClientState):
         
         # print(f"freed_sip: {freed_sip}")
         if not achieved: 
-            # Keep what we could do in the last attempt (no state change), just record failure note
+            # A failed extension must not spend resources at a hypothetical
+            # later date while reporting a gap at the requested deadline.
+            goal["target_corpus"] = original_target
+            goal["corpus_needed"] = original_need
+            if first_attempt is not None:
+                gap, local_surplus, local_liquid, local_freed, funded_from, ssy_tracker = first_attempt
+                goal["funded_from"].extend(funded_from)
+            else:
+                gap, funded_from = original_need, []
+                local_surplus, local_liquid, local_freed = monthly_surplus, liquid_pool, freed_sip
             goal['corpus_gap'] = gap  
-            # Check if any funds have been allocated
-            sip, sip_start_msg = recommend_stepup_sip_for_gap(
-                gap, goal['target_year'], current_year, funded_from
-            )
-            goal['note'] = [f" type: unfunded , Corpus gap: {gap}, {round((gap/goal['corpus_needed'])*100, 2)}% for {goal['goal_name']} goal could not be funded due to insufficient funds. You will have to start SIP of {sip} at 8%, with a annual step up of 7% {sip_start_msg}  inorder to achieve goal"]
             goal['filter']=[{'type': 'unfunded'}]
             monthly_surplus = local_surplus 
             liquid_pool = local_liquid 
             freed_sip = local_freed  
-            postponed=True
             EMI_allocation=False
 
         results.append(goal) 
@@ -846,25 +888,8 @@ def plan_goals(state: ClientState):
             esop_remaining_usable = max(0, esop_remaining_usable - pv_of_used)
 
             if goal['corpus_gap'] <= 0.1 * goal['target_corpus']:
-                remaining_gap =goal['corpus_gap']
-                goal['corpus_gap'] = 0
-                child_name = goal['goal_name'].split(" ")[0]
-                goal_type = goal['goal_name'].split(" ")[-1]
-                pct_achieved = round((1 - abs(remaining_gap) / goal['target_corpus']) * 100, 1)
-                goal['note'] = [f"{pct_achieved}% of {child_name}'s {goal_type} goal is achieved (includes ESOP funding)"]
-                goal['filter'] = [{'type': 'funded'}]
-            else:
-                sip, _sip_start_msg = recommend_stepup_sip_for_gap(
-                    goal['corpus_gap'],
-                    goal['target_year'],
-                    current_year,
-                    goal.get('funded_from'),
-                )
-                child_name = goal['goal_name'].split(" ")[0]
-                goal_type = goal['goal_name'].split(" ")[-1]
-                goal['note'] = [f"Corpus gap after ESOP: {goal['corpus_gap']}, {round((goal['corpus_gap']/goal['corpus_needed'])*100, 2)}% still remains for {child_name}'s {goal_type} goal. SIP of {sip} at 8% with 7% annual step-up needed."]
-                goal['filter'] = [{'type': 'partial_funded'}]
-            
+                goal['filter'] = [{'type': 'mostly_funded'}]
+
             print(f"ESOP applied {round(amount_to_apply)} to {goal['goal_name']}. Remaining usable ESOP (PV): {round(esop_remaining_usable)}")
 
     # ======================== RSU PORTFOLIO VALUATION & GOAL FUNDING ========================
@@ -1003,29 +1028,7 @@ def plan_goals(state: ClientState):
                     })
 
                     if goal['corpus_gap'] <= 0.1 * goal['target_corpus']:
-                        remaining_gap = goal['corpus_gap']
-                        goal['corpus_gap'] = 0
-                        child_name = goal['goal_name'].split(" ")[0]
-                        goal_type  = goal['goal_name'].split(" ")[-1]
-                        pct_achieved = min(100.0, round((1 - max(remaining_gap, 0) / goal['target_corpus']) * 100, 1))
-                        goal['note']   = [f"{pct_achieved}% of {child_name}'s {goal_type} goal achieved (includes RSU funding)"]
-                        goal['filter'] = [{'type': 'funded'}]
-                    else:
-                        sip, _sip_start_msg = recommend_stepup_sip_for_gap(
-                            goal['corpus_gap'],
-                            goal_year,
-                            current_year,
-                            goal.get('funded_from'),
-                        )
-                        child_name = goal['goal_name'].split(" ")[0]
-                        goal_type  = goal['goal_name'].split(" ")[-1]
-                        goal['note']   = [f"Corpus gap after RSU: {goal['corpus_gap']}, {round((goal['corpus_gap']/goal['corpus_needed'])*100, 2)}% still remains for {child_name}'s {goal_type} goal. SIP of {sip} at 8% with 7% step-up needed."]
-                        goal['filter'] = [{'type': 'partial_funded'}]
-
-                    print(
-                        f"RSU ({ticker}) applied INR {round(amount_to_apply):,} to {goal['goal_name']}. "
-                        f"Total RSU consumed: INR {round(rsu_consumed):,}"
-                    )
+                        goal['filter'] = [{'type': 'mostly_funded'}]
 
                 rsu_portfolio.append({
                     'company_name': rsu_entry.get('company_name', ticker),
@@ -1039,6 +1042,8 @@ def plan_goals(state: ClientState):
                     'rsu_total_consumed': round(rsu_consumed),
                     'rsu_remaining': max(0.0, round(total_rsu_value * RSU_USABLE_CAP - rsu_consumed, 2))
                 })
+    for goal in results:
+        _report_gap(goal, monthly_surplus, current_year)
     key_to_remove=[]
     for freed in freed_sip:
         if freed>=retirement_year:
@@ -1054,6 +1059,10 @@ def plan_goals(state: ClientState):
         "ending_monthly_surplus": monthly_surplus,
         "ending_liquid_pool": liquid_pool,
         "ending_freed_sip_schedule": freed_sip,
+        "deficit_coverage": deficit_coverage,
+        # Held back from ending_liquid_pool; smaller than needed when savings run out.
+        "deficit_reserve": deficit_reserve,
+        "deficit_reserve_needed": deficit_reserve_needed,
         "rsu_portfolio": rsu_portfolio,
         "ssy_tracker": ssy_tracker,
         # Display-only: each SSY account projected to maturity. Read by the
@@ -1158,7 +1167,7 @@ def plan_prepayments(state: ClientState):
         g for g in last_goal_funding.get('goals', [])
         if g.get('target_year', 0) > retirement_year
         and not is_loan_closure_goal(g)
-        and float(g.get('corpus_gap', 0) or g.get('corpus_needed', 0)) > 0
+        and float(g.get('corpus_gap', g.get('corpus_needed', 0)) or 0) > 0
     ]
     guard_reason = 'post_retirement_goal_unfunded' if post_retirement_unfunded else None
     if guard_reason:
@@ -1175,8 +1184,14 @@ def plan_prepayments(state: ClientState):
                                + _fnum(fs.get('miscellaneous_kids_education_expenses_monthly'))),
         'existing_emergency_fund': _fnum(fs.get('emergency_fund_maintained')),
         'ending_liquid_pool': ending_liquid_pool,
-        'ending_monthly_surplus': ending_monthly_surplus,
-        'ending_freed_sip_schedule': last_goal_funding.get('ending_freed_sip_schedule') or {},
+        # plan_goals has already set savings aside for a deficit. Passing it on
+        # would charge the remaining pool for the same bills twice.
+        'ending_monthly_surplus': max(0.0, ending_monthly_surplus),
+        'surplus_after_emis': True,
+        'whole_year_sips': True,
+        # Future releases can be allocated again in the second goal pass.
+        # Do not also spend them on prepayments without reserving them first.
+        'ending_freed_sip_schedule': {},
         'goals': last_goal_funding.get('goals', []),
         'liquid_assets': state.get('liquid_assets', []) or [],
         'today': today,
@@ -1342,6 +1357,7 @@ def choose_optimal_strategy(state):
         optimal_goal_alloc = goal_funding[-1]
         return {
             'optimal_goal_allocation': optimal_goal_alloc,
+            'loan_closure_at_retirement': _selected_closures(optimal_goal_alloc),
             'optimal_loan_allocation': baseline_loans,
             'final_unused_monthly_surplus': optimal_goal_alloc['ending_monthly_surplus'],
             'at_optimal': True,
@@ -1408,6 +1424,7 @@ def choose_optimal_strategy(state):
     print("--------------------------"*6)
     return {
         'optimal_goal_allocation': optimal_goal,
+        'loan_closure_at_retirement': _selected_closures(optimal_goal),
         'optimal_loan_allocation': optimal_loan,
         'final_unused_monthly_surplus': optimal_goal['ending_monthly_surplus'],
         'at_optimal': True,

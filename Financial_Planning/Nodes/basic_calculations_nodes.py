@@ -56,10 +56,19 @@ def calculate_age(state: ClientState): # calculates ages of all the individual m
             child_age=current_date.year-datetime.strptime(child_info['child_dob'], '%Y-%m-%d').year
             client_data['client_data']['children'][index]['child_age']=child_age
     
-    monthly_surplus=(state['client_data']['investment_details']['financial_summary'][0]['monthly_salary'] + state['client_data']['investment_details']['financial_summary'][0]['other_income(rental/interest/other)']) - ( state['client_data']['investment_details']['financial_summary'][0]['monthly_expenses_excl_emis'] + 
-                                                                                                                                                                                                    state['client_data']['investment_details']['financial_summary'][0]['miscellaneous_kids_education_expenses_monthly'] + 
-                                                                                                                                                                                                     (state['client_data']['investment_details']['financial_summary'][0]['annual_vacation_expenses'])/12 )  
-    liabilities=client_data.get('liabilities', [])
+    investments = client_data['investment_details']
+    info = investments['financial_summary'][0]
+    liabilities = client_data.get('liabilities') or []
+    # Reserve existing commitments before assigning any new SIPs. The freed
+    # timeline adds future capacity only when the associated loan closes.
+    monthly_surplus = (
+        info['monthly_salary'] + info['other_income(rental/interest/other)']
+        - info['monthly_expenses_excl_emis']
+        - info['miscellaneous_kids_education_expenses_monthly']
+        - info['annual_vacation_expenses'] / 12
+        - sum(float(loan.get('emi_amount') or 0) for loan in liabilities)
+        - sum(float(mf.get('sip_amount') or 0) for mf in investments.get('mutual_funds') or [])
+    )
     print(f"monthly surplus: {monthly_surplus}\n")
     print("--------------------------"*6)
     return {'client_data': client_data, 'children_education_planning': [], 'financial_goals': [], 'liabilities': liabilities, 'monthly_surplus': monthly_surplus }      
@@ -809,6 +818,8 @@ def calculate_asset_percentages_and_ratios(state: ClientState):
     def get_liquid_value(asset):
         key = list(asset.keys())[0]
         val = asset[key]
+        if key == 'fixed_deposits':
+            return float(val.get('principal_amount') or 0)
         if key == 'mutual_funds':
             if val['current_value'] is not None:
                 return val['current_value']
@@ -899,8 +910,10 @@ def calculate_asset_percentages_and_ratios(state: ClientState):
                 fixed_income_and_real_estate += get_retirement_value(a) * annuity_pct
             # Equity portion considered market linked
             market_linked_redeemable += get_retirement_value(a) * (1 - annuity_pct)
-    # All liquid assets are market linked/redeemable
-    market_linked_redeemable += liquid_total
+    # Deposits are liquid in the funding pool but earn fixed income.
+    deposits = sum(get_liquid_value(a) for a in liquid_assets if 'fixed_deposits' in a)
+    fixed_income_and_real_estate += deposits
+    market_linked_redeemable += liquid_total - deposits
     
     # Add PMS/AIF to market linked assets
     for a in fixed_assets:
@@ -918,7 +931,9 @@ def calculate_asset_percentages_and_ratios(state: ClientState):
     annual_vacation = info.get('annual_vacation_expenses', 0)
     
     total_monthly_income = monthly_salary + other_income
-    total_monthly_expenses = monthly_expenses + (annual_vacation / 12)
+    total_monthly_expenses = monthly_expenses + (annual_vacation / 12) + sum(
+        float(loan.get('emi_amount') or 0) for loan in state.get('liabilities') or []
+    )
     monthly_saving = total_monthly_income - total_monthly_expenses
     
     saving_ratio = monthly_saving / total_monthly_income if total_monthly_income > 0 else 0
@@ -972,7 +987,7 @@ def invest_monthly_surplus(state: ClientState):
     # print("Node: invest_monthly_surplus")
     #monthly_surplus=state['final_unused_monthly_surplus'] state['optimal_loan_allocation']['unused_monthly_surplus']
     #monthly_surplus=state['optimal_loan_allocation']['unused_monthly_surplus']
-    monthly_surplus=state['optimal_goal_allocation']['ending_monthly_surplus']
+    monthly_surplus = max(0, state['optimal_goal_allocation']['ending_monthly_surplus'])
     age = state['client_data']['client_data']['client_age']
     retirement_age = state['client_data']['client_data']['retirement_age']
 
@@ -1109,8 +1124,9 @@ def freed_emi_by_year(state: ClientState):
         if n_months is None:
             continue
 
-        close_dt = _add_months(today, n_months)
-        freed[close_dt.year] = freed.get(close_dt.year, 0.0) + emi 
+        # Goal SIP horizons use whole years from today, not calendar boundaries.
+        release_year = today.year + (n_months + 11) // 12
+        freed[release_year] = freed.get(release_year, 0.0) + emi
 
     result=present_loans_no_allocation(liabilities, date.today())
     

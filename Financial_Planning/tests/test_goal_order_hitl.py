@@ -202,6 +202,20 @@ def test_resume_unknown_or_cancelled_thread(wf):
         wf.resume_interactive_workflow("t-cancel", [g["goal_key"] for g in paused["goals"]])
 
 
+def test_explicit_zero_cashflow_and_assets_render_without_unfilled_tokens(wf):
+    from Financial_Planning.PPTX_Migration.deck import build_deck
+    c = client(goals=())
+    c["client_data"]["desired_monthly_annuity"] = 50000
+    inv = c["investment_details"]
+    inv["financial_summary"][0].update(monthly_salary=0, monthly_expenses_excl_emis=0,
+                                       emergency_fund_maintained=0)
+    inv["mutual_funds"] = []
+    inv["retirement_investments"]["epf"] = []
+    state = wf.run_financial_plan_workflow(c)
+    assert state["monthly_surplus"] == 0
+    assert build_deck(state, pdf=False, commentary="template").pptx.startswith(b"PK")
+
+
 def test_single_goal_needs_no_order_and_does_not_pause(wf, monkeypatch):
     # retirement only: the client's EPF/MF don't cover it, so it is the one goal
     monkeypatch.setattr(agentic_nodes, "_llm_rank_goals",

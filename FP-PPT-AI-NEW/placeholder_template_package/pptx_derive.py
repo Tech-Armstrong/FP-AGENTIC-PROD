@@ -10,6 +10,8 @@ Raw numbers are formatted to match the slot they fill. The design writes money
 two ways, "₹38,00,000" in detail tables and "₹3.64 Cr" / "₹44.2 L" in summaries,
 so each token takes the style of its sample value in pptx_template_tokens.json.
 """
+import json
+from pathlib import Path
 import re
 
 from pptx_graphics import inr, money, pct, year
@@ -45,12 +47,7 @@ ASSETS = {
 # Buckets follow the workflow's own classification (ASSET_CLASSIFICATION in
 # Nodes/basic_calculations_nodes.py) so the deck splits assets the way the plan
 # behind it does.
-BUCKETS = {
-    "fixed": ["real_estate", "bonds", "pms_aif", "esops", "ncd_govt"],
-    "liquid": ["mutual_funds", "direct_equity", "fixed_deposits", "gold",
-               "reits", "other_investments"],
-    "retirement": ["epf", "ppf", "nps", "ssy", "ulip"],
-}
+BUCKETS = json.loads(Path(__file__).with_name("asset_buckets.json").read_text(encoding="utf8"))
 DEFAULT_BUCKET = "liquid"
 # Rows the design can physically show. Up to this many asset classes are named
 # individually. Past it the slide would be a wall of slivers, so it falls back
@@ -248,8 +245,8 @@ def derive(values, lists, samples):
         put("annual_premium_total", like("annual_premium_total", sum(money(r.get("premium")) for r in policy)))
     if lists.get("corpus_breakup"):
         put("corpus_projected", like("corpus_projected", sum(money(r.get("value")) for r in lists["corpus_breakup"])))
-    if lists.get("corpus_now"):
-        put("corpus_liquid_total", like("corpus_liquid_total", sum(money(r.get("value")) for r in lists["corpus_now"])))
+    liquid = sum(money(r.get("value")) for r in lists.get("corpus_now") or [])
+    put("corpus_liquid_total", like("corpus_liquid_total", liquid))
     freed = lists.get("freed")
     if freed and "retirement_sip_today" in out:
         final = money(out["retirement_sip_today"]) + sum(money(r.get("amount")) for r in freed)

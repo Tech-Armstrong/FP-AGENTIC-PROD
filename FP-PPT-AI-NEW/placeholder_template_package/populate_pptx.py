@@ -96,11 +96,11 @@ LISTS = {
     # leaves same-side neighbours 2.88in apart at six -- still clear. Seven
     # starts to crowd, so that is where it pages.
     "roadmap": {"slide": 11, "mode": "timeline", "final": [], "cap": 6},
-    "sip": {"slide": 13, "mode": "fold", "fold": ("label", "amount")},
+    "sip": {"slide": 13, "drop_empty": True, "mode": "fold", "fold": ("label", "amount")},
     "corpus_breakup": {"slide": 42, "mode": "fold", "fold": ("label", "value")},
     "corpus_now": {"slide": 40, "mode": "fold", "fold": ("label", "value")},
     "corpus_later": {"slide": 40, "mode": "fold", "fold": ("label", "value")},
-    "freed": {"slide": 14, "mode": "fixed"},
+    "freed": {"slide": 14, "drop_empty": True, "mode": "fixed"},
     "cover_today": {"slide": 19, "mode": "fixed"},
     "cover_rec": {"slide": 19, "mode": "fixed"},
     "suggestion": {"slide": 45, "mode": "fixed"},
@@ -283,6 +283,48 @@ def plan_slides(n_slides, lists, caps, include, samples, goals=None):
 
 # ------------------------------------------------------------- render
 
+def _layout(src, root, values, lists):
+    """Adjust only the shipped template's affected text and background shapes."""
+    if src not in (15, 18, 33, 40, 49):
+        return
+    tree = root.find(".//{*}spTree")
+    for shape in list(tree.findall("{*}sp")):
+        runs = shape.findall(".//{*}t")
+        label = "".join(t.text or "" for t in runs)
+        transform = shape.find("./{*}spPr/{*}xfrm")
+        if src == 15 and label == "Protection Plan":
+            # Keep white copy on a solid background even over the pale photo.
+            ident = max(int(s.get("id")) for s in tree.findall(".//{*}cNvPr")) + 1
+            panel = etree.fromstring(f"""
+                <p:sp xmlns:p="{P}" xmlns:a="{A}">
+                <p:nvSpPr><p:cNvPr id="{ident}" name="Protection background"/>
+                <p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="{680*12700}" y="0"/>
+                <a:ext cx="{760*12700}" cy="{810*12700}"/></a:xfrm>
+                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                <a:solidFill><a:srgbClr val="132F48"/></a:solidFill>
+                <a:ln><a:noFill/></a:ln></p:spPr></p:sp>""")
+            shape.addprevious(panel)
+        elif src == 15 and label == "paid in premiums every year":
+            transform.find("{*}off").set("x", str(1070 * 12700))
+        elif src == 18 and label in ("short of the recommended cover", "of debt the payout clears first"):
+            runs[0].text = "{{cover_gap_note}}" if label.startswith("short") else "Outstanding debt"
+            for t in runs[1:]:
+                t.text = ""
+        elif src == 18 and label == "{{cover_gap_note}}":
+            tree.remove(shape)
+        elif src == 33 and label == "AT MATURITY" and "before withdrawals" in values.get("ssy_comment", "").lower():
+            runs[0].text = "BEFORE WITHDRAWALS"
+            for t in runs[1:]:
+                t.text = ""
+        elif src == 40 and label.startswith("{{corpus_now_") and label.endswith("_label}}"):
+            transform.find("{*}ext").set("cx", str(450 * 12700))
+        elif src == 40 and label.startswith("AVAILABLE LATER") and lists.get("corpus_later") == []:
+            tree.remove(shape)
+        elif src == 49 and label in ("EMAIL", "{{advisor_email}}") and values.get("advisor_email") in ("", "—", None):
+            tree.remove(shape)
+
+
 def render_page(page, root, values, samples, parts, allow_missing, missing, used):
     n = page["src"]
     local = dict(values, **page["over"])
@@ -360,6 +402,10 @@ def build(template, values, lists, include, allow_missing):
     for prefix, spec in LISTS.items():  # charts elsewhere read these rows (cover, SIP ladder)
         if spec["mode"] in ("fold", "fixed") and prefix in lists:
             values.update(row_tokens(prefix, lists[prefix]))
+    if values.get("_assets_rows") == 0:
+        for page in pages:
+            if page["src"] in (5, 6):
+                page["dropped"] = True
     kept = [p for p in pages if not p["dropped"]]
     for i, p in enumerate(kept, 1):
         p["page_no"], p["page_total"] = f"{i:02d}", f"{len(kept):02d}"
@@ -371,6 +417,22 @@ def build(template, values, lists, include, allow_missing):
     for page in pages:
         root = etree.fromstring(files[order[page["src"] - 1]])
         if not page["dropped"]:
+            _layout(page["src"], root, values, lists)
+            # Update the fixed headings in the shipped template before resolving tokens.
+            if page["src"] in (40, 41, 42) and "corpus_liquid_total" in values:
+                labels = {
+                    "TOTAL WEALTH AT {{retirement_year}}": "AVAILABLE IN {{retirement_year}}",
+                    "INCLUDING NPS AND PROPERTY": "EXPENSE-BASED TARGET",
+                    "the figure the outlook is measured against": "based on projected living expenses",
+                    "EXPECTED CORPUS": "AVAILABLE CORPUS",
+                    "RENTAL INCOME": "OTHER INCOME",
+                    "MONTHLY ANNUITY REQUIRED": "INCOME TARGET WITH INFLATION",
+                }
+                if page["src"] == 40:
+                    labels["{{corpus_projected}}"] = "{{corpus_required}}"
+                for node in root.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}t"):
+                    if node.text in labels:
+                        node.text = labels[node.text]
             render_page(page, root, values, samples, parts, allow_missing, missing, used)
         rendered.append(etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True))
     if missing:

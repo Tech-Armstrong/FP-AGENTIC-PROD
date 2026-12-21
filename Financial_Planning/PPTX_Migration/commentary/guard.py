@@ -23,7 +23,7 @@ _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 # Promise and product-push language a client deck must never carry. A phrase
 # is allowed only when the template sentence for the same key already uses it
 # ("a decision to sell", "must buy an annuity").
-BANNED = ("guarantee", "assured", "risk-free", "risk free", "will definitely", "sure to",
+BANNED = ("tax-free", "tax free", "tax exempt", "no market risk", "without market risk", "guarantee", "assured", "risk-free", "risk free", "will definitely", "sure to",
           "ensur", "best fund", "buy ", "sell ")  # "ensur": ensure, ensures, ensuring, ensured
 
 _FORBIDDEN_MARKUP = ("\n", "\r", "[[", "{{", "*", "#", "`")

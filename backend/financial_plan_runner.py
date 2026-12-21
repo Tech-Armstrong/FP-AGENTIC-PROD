@@ -270,6 +270,10 @@ def _build_education_planning_preview(state: dict, client_payload: dict) -> list
     }
     targets_map = cd.get("education_target_years_by_child") or {}
 
+    allocations = {
+        g["goal_name"]: g for g in (state.get("optimal_goal_allocation") or {}).get("goals") or []
+        if isinstance(g, dict) and g.get("goal_name") and g.get("corpus_gap") is not None
+    }
     blocks: dict[str, dict] = {}
     for goal in summary:
         if not isinstance(goal, dict):
@@ -289,6 +293,10 @@ def _build_education_planning_preview(state: dict, client_payload: dict) -> list
         blocks[name][f"{side}_destination"] = goal.get("destination")
         blocks[name][f"{side}_current_cost"] = goal.get("current_cost")
         blocks[name][f"{side}_future_cost"] = goal.get("future_cost")
+        allocated = allocations.get(f"{name} {gtype}")
+        if allocated:
+            goal = {**goal, "final_gap": allocated["corpus_gap"],
+                    "funded_from": allocated.get("funded_from") or goal.get("funded_from")}
         blocks[name][f"{side}_corpus_gap"] = goal.get("final_gap")
         blocks[name][f"{side}_target_year"] = goal.get("target_year")
         blocks[name][f"{side}_status"] = _education_funding_status(goal)
@@ -365,7 +373,7 @@ def _build_loan_prepayment_preview(state: dict) -> dict | None:
     closures = [c for c in state.get("loan_closure_at_retirement") or [] if isinstance(c, dict)]
     used: set[int] = set()
     loans = []
-    for p in engine.get("per_loan") or []:
+    for loan_index, p in enumerate(engine.get("per_loan") or []):
         if not isinstance(p, dict):
             continue
         outcome = p.get("outcome") or {}
@@ -406,11 +414,14 @@ def _build_loan_prepayment_preview(state: dict) -> dict | None:
         # Plan 0013: a loan still running at retirement is paid off then from its loan-closure goal.
         kind = str(p.get("type") or "").strip().lower()
         closure = next(
-            (c for c in closures if str(c.get("loan_type") or "").strip().lower() == kind and id(c) not in used),
+            (c for c in closures if c.get("loan_index", loan_index) == loan_index and str(c.get("loan_type") or "").strip().lower() == kind and id(c) not in used),
             None,
         )
         if closure is not None:
             used.add(id(closure))
+            from Financial_Planning.Loan_Prepayment.engine import closure_funding_gap
+            if closure_funding_gap(state, closure) > 0:
+                closure = None
         row["closure_at_retirement"] = (
             {
                 "date": closure.get("payoff_date"),
@@ -443,15 +454,105 @@ def _build_loan_prepayment_preview(state: dict) -> dict | None:
     return json.loads(json.dumps(preview, default=str))
 
 
+def _cashflow_warning(state: dict) -> dict | None:
+    """Replay the selected plan with flat income, expenses and zero cash growth."""
+    from datetime import date
+
+    client = state.get("client_data") or {}
+    personal = client.get("client_data") or {}
+    allocation = state.get("optimal_goal_allocation") or {}
+    if (state.get("monthly_surplus") is None or state.get("liquid_pool") is None
+            or not isinstance(allocation, dict) or not allocation
+            or personal.get("retirement_age") is None or personal.get("client_age") is None):
+        return None
+    years = int(personal["retirement_age"]) - int(personal["client_age"])
+    if not 0 < years <= 120:
+        return None
+
+    from Financial_Planning.Loan_Prepayment.engine import amortise
+
+    months = years * 12
+    year = date.today().year
+    cash = float(state["liquid_pool"])
+    # Monthly surplus already deducts existing SIPs and all current EMIs.
+    net = [float(state["monthly_surplus"])] * months
+    loans = client.get("liabilities") or []
+    actions = (state.get("optimal_loan_allocation") or {}).get("per_loan") or []
+    extras = [0.0] * (months + 1)
+    for i, loan in enumerate(loans):
+        action = actions[i] if i < len(actions) else {}
+        payments = {}
+        for entry in action.get("prepayment_schedule") or []:
+            month = int(entry["month"])
+            payments[month] = payments.get(month, 0) + float(entry["amount"])
+        emi = float(loan.get("emi_amount") or 0)
+        if not loan.get("outstanding_balance") or loan.get("interest_rate") is None:
+            return None  # No reliable repayment timeline.
+        schedule = amortise(float(loan["outstanding_balance"]), float(loan["interest_rate"]),
+                            emi, payments=payments, treatment=action.get("treatment") or "reduce_tenure",
+                            max_months=months)
+        if not schedule.closed and len(schedule.emi_paid) <= months:
+            return None
+        for m, amount in enumerate(schedule.prepaid):
+            extras[m] += amount
+        for m in range(1, months + 1):
+            net[m - 1] += emi - (schedule.emi_paid[m] if m < len(schedule.emi_paid) else 0)
+
+    for goal in allocation.get("goals") or []:
+        for source in goal.get("funded_from") or []:
+            cash -= float(source.get("principal_used_today") or 0)
+            if source.get("type") in ("sip_from_surplus", "sip_from_partial_surplus", "freed_sip"):
+                start = max(0, (int(source.get("from_year") or year) - year) * 12)
+                end = min(months, (int(source.get("to_year") or year) - year) * 12)
+                for i in range(start, end):
+                    net[i] -= float(source.get("monthly") or 0)
+
+    # Use nominal prepayments on their actual months, never also the discounted reserve.
+    cash -= extras[0]
+    minimum = cash
+    first = 0 if cash < -5 else None
+    for m, balance in enumerate(net, 1):
+        cash += balance - extras[m]
+        minimum = min(minimum, cash)
+        if first is None and cash < -5:
+            first = m
+    # Ignore small differences from whole-rupee allocations, as in the monthly audit.
+    deficits = [m for m, amount in enumerate(net, 1) if amount < -1]
+    if not deficits and first is None:
+        return None
+    return {
+        "deficit_months": len(deficits),
+        "first_deficit_month": deficits[0] if deficits else None,
+        "peak_monthly_deficit": round(-min(net)) if deficits else 0,
+        "first_cash_shortfall_month": first,
+        "peak_cash_shortfall": round(-minimum) if first is not None else 0,
+    }
+
+
 def summarize_plan_state(state: dict) -> dict:
     """Compact view for API / UI (full state can be very large)."""
     cd = state.get("client_data") or {}
     inner = cd.get("client_data") or {}
     name = inner.get("name", "Client")
     fo = state.get("financial_overview") or {}
-    ra = state.get("risk_appetite") or {}
+    risk = state.get("risk_appetite") or {}
     goals = state.get("sorted_goals")
     if isinstance(goals, list):
+        # Preserve the original advisor order in the graph. Only active closure
+        # goals belong in the final review, at the selected schedule's balance.
+        if "loan_closure_at_retirement" in state and state.get("optimal_goal_allocation"):
+            balances = {c["loan_index"]: c["balance_at_retirement"]
+                        for c in state.get("loan_closure_at_retirement") or [] if "loan_index" in c}
+            active = []
+            for goal in goals:
+                closure = goal.get("loan_closure") or {}
+                if "loan_index" in closure:
+                    index = closure["loan_index"]
+                    if index not in balances:
+                        continue
+                    goal = {**goal, "corpus_needed": balances[index]}
+                active.append(goal)
+            goals = active
         goal_rows = [
             {
                 "goal_name": g.get("goal_name"),
@@ -552,7 +653,7 @@ def summarize_plan_state(state: dict) -> dict:
             elif ft == "freed_sip":
                 out.append(
                     {
-                        "type": "Freed EMI",
+                        "type": "Freed cash flow",
                         "monthly": f.get("monthly"),
                         "from_year": f.get("from_year"),
                         "to_year": f.get("to_year"),
@@ -654,6 +755,11 @@ def summarize_plan_state(state: dict) -> dict:
                             "breakdown": _retirement_scheme_rows(),
                         }
                     )
+                funded_preview.extend(
+                    {"type": "Existing SIPs", "source": "Already running", "fv": item.get("amount")}
+                    for item in sourced
+                    if isinstance(item, dict) and item.get("source") == "future_values_existing_sips"
+                )
 
             edu_start, edu_end = _education_goal_start_end(goal_name, targets_by_child)
             row: dict = {
@@ -661,7 +767,9 @@ def summarize_plan_state(state: dict) -> dict:
                 "corpus_needed": g.get("corpus_needed"),
                 "corpus_gap": g.get("corpus_gap"),
                 "target_corpus": g.get("target_corpus"),
-                "target_year": g.get("target_year"),
+                "target_year": (raw_note.get("to_year") or g.get("target_year"))
+                if isinstance(raw_note, dict) and raw_note.get("type") == "postponed"
+                else g.get("target_year"),
                 "filter": g.get("filter"),
                 "notes": notes_out,
                 "funded_from_preview": funded_preview,
@@ -749,11 +857,13 @@ def summarize_plan_state(state: dict) -> dict:
             "ppf": "PPF",
             "nps": "NPS",
             "fixed_deposits": "Fixed Deposits",
+            "mutual_funds": "Remaining mutual funds",
+            "existing_sips": "Existing SIPs",
             "real_estate": "Real Estate",
             "esop": "ESOP (leftover)",
             "rsu": "RSU (leftover)",
             "sip": "SIP",
-            "freed_sip": "Freed EMI",
+            "freed_sip": "Freed cash flow",
             "lumpsum": "Lumpsum",
         }
         rows = []
@@ -820,7 +930,12 @@ def summarize_plan_state(state: dict) -> dict:
     return {
         "client_name": name,
         "monthly_surplus": state.get("monthly_surplus"),
-        "risk_appetite": ra,
+        "cashflow_warning": _cashflow_warning(state),
+        "deficit_reserve": {
+            "reserved": oga["deficit_reserve"],
+            "needed": oga.get("deficit_reserve_needed"),
+        } if isinstance(oga, dict) and oga.get("deficit_reserve_needed") else None,
+        "risk_appetite": risk,
         "financial_overview_keys": list(fo.keys()) if isinstance(fo, dict) else [],
         "liquidity_ratio": fo.get("liquidity_ratio") if isinstance(fo, dict) else None,
         "liquidity_flag": fo.get("liquidity_flag") if isinstance(fo, dict) else None,

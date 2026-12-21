@@ -58,6 +58,7 @@ function renderWithSummary(summary: PlanSummary) {
     summary,
     workflowState: { done: true },
     appliedRates: emptyAppliedRates(),
+    overrides: null,
     inputSnapshot: snapshot,
   };
 
@@ -107,7 +108,7 @@ describe("FinancialPlanPanel SSY funding card", () => {
     expect(screen.getByText("SSY")).toBeInTheDocument();
     expect(screen.getByText("Ananya")).toBeInTheDocument();
     expect(screen.getByText("₹5,00,000")).toBeInTheDocument();
-    const ssyCard = screen.getByText("SSY").closest("div.rounded-lg");
+    const ssyCard = screen.getByText("SSY").closest<HTMLDivElement>("div.rounded-lg");
     expect(ssyCard).toBeTruthy();
     expect(ssyCard!.className).toContain("w-fit");
     const amountUtilizedLabel = within(ssyCard!).getByText("Amount utilized");
@@ -165,7 +166,7 @@ describe("FinancialPlanPanel SSY funding card", () => {
     expect(within(table!).getByText("Rate")).toBeInTheDocument();
     expect(within(table!).queryByText("SSY")).not.toBeInTheDocument();
 
-    const ssyCard = screen.getByText("SSY").closest("div.rounded-lg");
+    const ssyCard = screen.getByText("SSY").closest<HTMLDivElement>("div.rounded-lg");
     expect(table!.compareDocumentPosition(ssyCard!)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );

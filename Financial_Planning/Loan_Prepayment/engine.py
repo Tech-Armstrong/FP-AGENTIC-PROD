@@ -44,6 +44,21 @@ def _inr(x: float) -> str:
     return f"₹{x:,.0f}"
 
 
+def closure_funding_gap(state, closure):
+    """Only claim a retirement payoff when the selected goal covers the loan."""
+    owed = float(closure.get("balance_at_retirement") or 0)
+    name = "loan closure: " + str(closure.get("loan_type") or "Loan").lower()
+    goals = (state.get("optimal_goal_allocation") or {}).get("goals") or []
+    matches = [g for g in goals if str(g.get("goal_name", "")).strip().lower() == name
+               and (g.get("loan_closure") or {}).get("loan_index", closure.get("loan_index"))
+               == closure.get("loan_index")]
+    if len(matches) != 1 or matches[0].get("corpus_gap") is None:
+        return owed
+    goal = matches[0]
+    funded = max(0, float(goal.get("target_corpus") or 0) - float(goal["corpus_gap"]))
+    return max(0, round(owed - funded))
+
+
 def is_loan_closure_goal(goal: dict) -> bool:
     """Loan-closure goals (K1) are left out of goal reserves and the goal-impact comparison.
 
@@ -889,7 +904,10 @@ def run_prepayment_engine(inputs: dict) -> dict:
 
     # 4. shared cash projection + return comparison
     inv_return, return_source = comparable_return(inputs.get("liquid_assets"))
-    monthly_net = surplus - total_emis
+    # Standalone callers historically supply a pre-EMI budget.
+    net_budget = inputs.get("surplus_after_emis", False)
+    monthly_net = surplus if net_budget else surplus - total_emis
+    budget_basis = "post-goal surplus after EMIs" if net_budget else "post-goal surplus less EMIs"
     cash = CashProjection(pool, monthly_net, freed_sips, inv_return, today,
                           lambda m: reserve_at(m, essential, emergency, goals, today))
     r0 = cash.reserves[0]
@@ -899,6 +917,11 @@ def run_prepayment_engine(inputs: dict) -> dict:
 
     # 5-6. evaluate in rank order against the shared cash
     per_loan_by_index: dict[int, dict] = {}
+    # The planner models SIPs in full 12-month blocks. Keep the standalone
+    # engine's calendar-year output for callers using calendar schedules.
+    def release_year(month):
+        return today.year + (month + 11) // 12 if inputs.get("whole_year_sips") else _year_at(today, month)
+
     freed_timeline: dict[int, float] = {}
     for L in ranked:
         clean, base = L["clean"], L["baseline"]
@@ -928,10 +951,10 @@ def run_prepayment_engine(inputs: dict) -> dict:
         if base is not None and new_close is not None:
             if paid and choice["treatment"] == "reduce_emi":
                 for (m, old, new) in choice.get("emi_changes", []):
-                    _add_year(freed, _year_at(today, m), old - new)
-                _add_year(freed, _year_at(today, new_close), revised_emi)
+                    _add_year(freed, release_year(m), old - new)
+                _add_year(freed, release_year(new_close), revised_emi)
             else:
-                _add_year(freed, _year_at(today, new_close), emi)
+                _add_year(freed, release_year(new_close), emi)
         for yr, amt in freed.items():
             _add_year(freed_timeline, yr, amt)
 
@@ -1028,8 +1051,7 @@ def run_prepayment_engine(inputs: dict) -> dict:
         "The existing emergency fund is not part of the liquid pool, so only the reserve shortfall is deducted "
         "from eligible assets (one consistent convention, spec §5).",
         "Eligible assets = liquid pool left after goal funding (ending_liquid_pool); goal-linked money is never reused.",
-        f"Monthly prepayment capacity = post-goal monthly surplus − total EMIs = {_inr(monthly_net)} "
-        "(the plan-wide monthly surplus does not deduct EMIs).",
+        f"Monthly prepayment capacity = {budget_basis} = {_inr(monthly_net)}.",
         f"Comparable return {inv_return:.2%} ({return_source}); also used as the discount rate and cash growth rate.",
         f"Goals due within {C.NEAR_TERM_GOAL_YEARS} years with an unfunded gap are reserved; loan-closure goals are excluded.",
         "Income = monthly salary + other income; spouse income is not captured.",
@@ -1069,8 +1091,8 @@ def run_prepayment_engine(inputs: dict) -> dict:
                 "loans": "client_data.liabilities",
                 "income_and_expenses": "investment_details.financial_summary[0]",
                 "eligible_assets": "goal_funding[-1].ending_liquid_pool",
-                "monthly_savings": "goal_funding[-1].ending_monthly_surplus − total EMIs",
-                "freed_sips": "goal_funding[-1].ending_freed_sip_schedule",
+                "monthly_savings": budget_basis if net_budget else "goal_funding[-1].ending_monthly_surplus − total EMIs",
+                "freed_sips": "ending_freed_sip_schedule" if freed_sips else "No future releases reserved for prepayment",
                 "goals": "goal_funding[-1].goals",
                 "comparable_return": return_source,
                 "remaining_tenure": "derived from principal, rate and EMI",

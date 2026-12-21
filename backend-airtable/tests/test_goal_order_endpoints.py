@@ -15,8 +15,20 @@ sys.path.insert(0, str(BACKEND_AIRTABLE))
 def _airtable_ok():
     resp = MagicMock()
     resp.status_code = 200
-    resp.json.return_value = {"fields": {"Name": "Test Client"}}
+    resp.json.return_value = {"fields": {"Name": "Test Client", "current_monthly_expsenses": 45000}}
     return resp
+
+
+@patch("main.http_requests.get")
+def test_missing_expenses_returns_actionable_validation(mock_get):
+    import main
+    mock_get.return_value = _airtable_ok()
+    mock_get.return_value.json.return_value["fields"].pop("current_monthly_expsenses")
+    with patch("main.run_financial_plan_for_client") as run:
+        response = TestClient(main.app).post("/financial-plan/run", json={"record_id": "rec1"})
+        assert response.status_code == 422
+        assert "expenses" in response.json()["detail"]
+        run.assert_not_called()
 
 
 PAUSED = {"ok": True, "status": "awaiting_goal_order", "thread_id": "t1",

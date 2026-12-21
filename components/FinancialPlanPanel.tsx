@@ -54,6 +54,15 @@ type GoalAlloc = {
 export type PlanSummary = {
   client_name?: string;
   monthly_surplus?: number | null;
+  cashflow_warning?: {
+    deficit_months: number;
+    first_deficit_month: number | null;
+    peak_monthly_deficit: number;
+    first_cash_shortfall_month: number | null;
+    peak_cash_shortfall: number;
+  } | null;
+  /** Savings kept out of goals and prepayments to pay a monthly deficit until retirement. */
+  deficit_reserve?: { reserved: number; needed: number } | null;
   risk_appetite?: { risk_appetite?: string; reason?: string } | Record<string, unknown>;
   liquidity_ratio?: number | null;
   liquidity_flag?: string | null;
@@ -269,6 +278,50 @@ function fmtInr(n: number | null | undefined): string {
   return `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
+function CashflowWarning({ summary }: { summary: PlanSummary }) {
+  const projection = summary.cashflow_warning;
+  const deficit = Math.round(Math.max(0, -(summary.monthly_surplus ?? 0)));
+  const months = projection?.deficit_months ?? 0;
+  const first = projection?.first_cash_shortfall_month;
+  const reserve = summary.deficit_reserve;
+  if (!deficit && !months && first == null) return null;
+
+  return (
+    <div
+      role="alert"
+      className="mb-5 space-y-1 rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900 dark:border-red-800 dark:bg-red-950/40 dark:text-red-200"
+    >
+      <h3 className="font-semibold">
+        {deficit || months ? "Cash-flow deficit" : "Projected cash shortfall"}
+      </h3>
+      {deficit > 0 && (
+        <p>Current expenses, EMIs and existing SIPs exceed recorded income by <strong>{fmtInr(deficit)} per month</strong>.</p>
+      )}
+      {projection && months > 0 && (
+        <p>
+          The plan projects a deficit in {months} {months === 1 ? "month" : "months"} before retirement,
+          starting in month {projection.first_deficit_month}. The largest monthly gap is {fmtInr(projection.peak_monthly_deficit)}.
+        </p>
+      )}
+      {projection && first != null && (
+        <p>
+          With no growth on available cash, the balance falls below zero {first === 0 ? "today" : `in month ${first}`}.
+          The largest projected cash shortfall is {fmtInr(projection.peak_cash_shortfall)}.
+        </p>
+      )}
+      {reserve && (
+        <p>
+          {reserve.reserved > 0
+            ? <><strong>{fmtInr(reserve.reserved)}</strong> of savings is kept aside to cover the deficit and is not used for goals or prepayments.</>
+            : "There are no savings to cover the deficit."}
+          {reserve.reserved < reserve.needed && ` Covering it until retirement needs ${fmtInr(reserve.needed)}.`}
+        </p>
+      )}
+      <p>Review income, payment dates and available cash before committing to new SIPs or loan prepayments.</p>
+    </div>
+  );
+}
+
 function fmtToken(v: string | null | undefined): string {
   if (!v) return "—";
   const text = v.replace(/_/g, " ");
@@ -382,12 +435,12 @@ function RetirementSchemeBreakdown({
   );
 }
 
-function deriveGoalStatus(g: GoalAlloc): "funded" | "partial_funded" | "not_funded" {
+function deriveGoalStatus(g: GoalAlloc): "funded" | "mostly_funded" | "partial_funded" | "not_funded" {
   const filters = g.filter || [];
   const types = filters.map((f) => (f.type || "").toLowerCase());
+  if (types.includes("mostly_funded")) return "mostly_funded";
   if (types.includes("unfunded")) return "not_funded";
   if (types.includes("partial_funded")) return "partial_funded";
-  if (types.includes("funded")) return "funded";
   const gap = Number(g.corpus_gap ?? 0);
   if (gap > 0) return "partial_funded";
   return "funded";
@@ -1186,6 +1239,8 @@ export function FinancialPlanPanel({
                 ) : null}
               </div>
 
+              <CashflowWarning summary={s} />
+
               {/* Financial health */}
               <div className="mb-7">
                 <ReviewSectionTitle icon={Heart}>Financial health</ReviewSectionTitle>
@@ -1320,10 +1375,12 @@ export function FinancialPlanPanel({
                 <KvGrid
                   items={[
                     {
-                      label: "Monthly surplus",
+                      label: (s.monthly_surplus ?? 0) < 0 ? "Monthly deficit" : "Monthly surplus",
                       value: (
-                        <span className="text-emerald-800 dark:text-emerald-400">
-                          {fmtInr(s.monthly_surplus ?? undefined)}
+                        <span className={(s.monthly_surplus ?? 0) < 0
+                          ? "text-red-800 dark:text-red-400"
+                          : "text-emerald-800 dark:text-emerald-400"}>
+                          {fmtInr(s.monthly_surplus == null ? null : Math.abs(s.monthly_surplus))}
                         </span>
                       ),
                     },
@@ -1755,7 +1812,7 @@ export function FinancialPlanPanel({
                                   "inline-block rounded-xl px-2.5 py-0.5 text-[0.75rem] font-bold uppercase",
                                   status === "funded" &&
                                     "bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200",
-                                  status === "partial_funded" &&
+                                  (status === "partial_funded" || status === "mostly_funded") &&
                                     "bg-amber-50 text-amber-900 dark:bg-amber-950/50 dark:text-amber-200",
                                   status === "not_funded" &&
                                     "bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-300",
@@ -1814,7 +1871,7 @@ export function FinancialPlanPanel({
                               <FundingTable rows={g.funded_from_preview} />
                             </div>
                           ) : null}
-                          {(status === "partial_funded" ||
+                          {(status === "mostly_funded" || status === "partial_funded" ||
                             status === "not_funded") &&
                           (g.notes?.length || gap > 0) ? (
                             <div className="mt-3 border-l-4 border-amber-500 bg-amber-50 py-2.5 pl-3 pr-2 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">

@@ -190,19 +190,31 @@ def graphics(n, root, parts, v):
     """Redraw the client-data graphics on template slide n."""
     sh = shapes(root)
     if n == 3:
-        # The bar shows where income goes apart from loan EMIs: expenses,
-        # savings and what is left unallocated. EMIs keep their own card
-        # above the bar, so their segment and legend entry are dropped.
-        e, m, s = pct(v["expenses_pct"]), pct(v["emis_pct"]), pct(v["savings_pct"])
+        # The bar accounts for all of the income. Money reserved for
+        # prepayments also goes to the lender, so it joins the EMIs; left out,
+        # it would be drawn as unallocated surplus. When commitments exceed
+        # income the segments share the bar in proportion to one another.
+        e, s = pct(v["expenses_pct"]), pct(v["savings_pct"])
+        prepay = pct(v.get("prepayment_pct"))
+        m = pct(v["emis_pct"]) + prepay
         segmented_bar(sh, [("Shape 19", "Text 20", e, v["expenses_pct"]),
-                           ("Shape 21", "Text 22", 0.0, ""),
+                           ("Shape 21", "Text 22", m, f"{m:.0%}"),
                            ("Shape 23", "Text 24", s, v["savings_pct"]),
-                           ("Shape 25", None, max(0.0, 1 - e - m - s), "")], 1.0, 19.0)
-        shift = get_xw(sh["Shape 30"])[0] - get_xw(sh["Shape 28"])[0]
-        for name in ("Shape 28", "Text 29"):
-            sh[name].getparent().remove(sh[name])
+                           ("Shape 25", None, max(0.0, round(1 - e - m - s, 4)), "")], 1.0, 19.0)
+        if not m:  # no loans: drop the legend entry and close its gap
+            shift = get_xw(sh["Shape 28"])[0] - get_xw(sh["Shape 30"])[0]
+            for name in ("Shape 28", "Text 29"):
+                sh[name].getparent().remove(sh[name])
+        elif prepay:
+            shift = 2.3
+            set_text(sh["Text 29"], "Loan EMIs and prepayments")
+            set_x(sh["Text 29"], *(a + b for a, b in zip(get_xw(sh["Text 29"]), (0, shift))))
+        else:
+            shift = 0.0
         for name in ("Shape 30", "Text 31", "Shape 32", "Text 33"):
-            set_x(sh[name], get_xw(sh[name])[0] - shift)
+            set_x(sh[name], get_xw(sh[name])[0] + shift)
+        x, w = get_xw(sh["Text 33"])
+        set_x(sh["Text 33"], x, w + 1.0)  # room for a surplus of a lakh or more
     elif n == 5:
         # Ring segments follow the rows the slide is actually showing, so the
         # chart cannot disagree with the table beside it.

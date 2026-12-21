@@ -274,28 +274,11 @@ def calculate_education_funding(state: ClientState):
         else: 
             goal['surplus_utilized'] = 0.0 
             
-        # Final calculation for gap or surplus 
-        if initial_gap > 0.1*future_cost:                         # if 90% of goal is covered then no allocation
-            goal['final_gap'] = round(initial_gap, 2) 
-            goal['surplus_generated'] = 0.0 
-            #Calculate required monthly SIP to cover the remaining gap (assuming 12% return)
-            #required_sip = calculate_required_sip(initial_gap, 0.12, goal['years_to_goal'])
-            #goal['required_monthly_investment'] = round(required_sip, 2)
-        elif initial_gap<0:
-            goal['final_gap'] = 0.0
-            # Add the surplus to the pool for next goals
-            surplus = -initial_gap 
-            surplus_pool += surplus
-            goal['surplus_generated'] = round(surplus, 2)
-            #goal['required_monthly_investment'] = 0.0
+        # The allocation tolerance must never erase an outstanding fee.
+        goal['final_gap'] = round(max(0, initial_gap), 2)
+        goal['surplus_generated'] = round(max(0, -initial_gap), 2)
+        surplus_pool += goal['surplus_generated']
 
-        else: 
-            goal['final_gap'] = 0.0
-            # Add the surplus to the pool for next goals
-            surplus = 0 
-            surplus_pool += surplus
-            goal['surplus_generated'] = round(surplus, 2)
-    
     # 4. Attach the detailed plan to the original client data for a complete report
     client_data['education_planning_summary'] = education_goals
     client_data['education_target_years_by_child'] = education_target_years_by_child
