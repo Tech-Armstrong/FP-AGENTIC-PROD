@@ -9,27 +9,27 @@ export function formatChartValue(value: number): string {
 export function getChartPalette(isDark: boolean): string[] {
   return isDark
     ? [
-        "#2dd4bf",
-        "#63b3ed",
-        "#68d391",
-        "#f6ad55",
-        "#b794f4",
-        "#fc8181",
-        "#fbbf24",
-        "#a78bfa",
+        "#3aaddc",
+        "#75cf51",
+        "#9da3e2",
+        "#78c7eb",
+        "#b5e39d",
+        "#b8b3ba",
+        "#0a8ac4",
+        "#55b238",
       ]
     : [
-        "#0f766e",
-        "#4299e1",
-        "#48bb78",
-        "#ed8936",
-        "#9f7aea",
-        "#f56565",
-        "#d69e2e",
-        "#667eea",
+        "#046696",
+        "#1f7836",
+        "#02025c",
+        "#0a8ac4",
+        "#75cf51",
+        "#7b7a7f",
+        "#3aaddc",
+        "#3d932b",
       ];
 }
 
 export function getBrandAccent(isDark: boolean): string {
-  return isDark ? "#2dd4bf" : "#0f766e";
+  return isDark ? "#3aaddc" : "#046696";
 }

@@ -189,7 +189,7 @@ describe("ClientsDashboard medical insurance (Overview tab)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Jane Doe" }));
 
     // Anchor: an Overview stat that is always present once the detail loads.
-    await screen.findByText("Total Investments");
+    await screen.findByText("Total investments");
     expect(screen.queryByText("Medical Insurance")).toBeNull();
   });
 });

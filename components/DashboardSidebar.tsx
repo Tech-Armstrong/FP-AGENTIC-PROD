@@ -63,14 +63,25 @@ function ClientRow({
       aria-current={selected ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       className={cn(
-        "group w-full rounded-[length:var(--radius-control)] border border-transparent px-3 py-3.5 text-left transition-all duration-200 ease-out",
-        "border-l-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
-        selected
-          ? "border-l-brand bg-brand-muted shadow-elevation-sm"
-          : "border-l-transparent hover:bg-muted/70",
+        "group flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-all duration-200 ease-out",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40",
+        selected ? "bg-brand-muted ring-1 ring-inset ring-blue-200 dark:ring-blue-900" : "hover:bg-muted/80",
       )}
     >
-      <span className="block text-sm font-semibold text-heading">{client.name}</span>
+      <span
+        aria-hidden
+        className={cn(
+          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-semibold tracking-wide transition-colors",
+          selected
+            ? "bg-gradient-to-br from-navy-900 to-blue-700 text-white"
+            : "bg-muted text-muted-foreground group-hover:bg-blue-50 group-hover:text-blue-700 dark:group-hover:bg-blue-950 dark:group-hover:text-blue-300",
+        )}
+      >
+        {clientInitials(client.name.replace(/^(mr|mrs|ms|dr)\.?\s+/i, ""))}
+      </span>
+      <span className={cn("min-w-0 flex-1 truncate text-sm", selected ? "font-semibold text-heading" : "font-medium text-body")}>
+        {client.name}
+      </span>
     </button>
   );
 }
@@ -120,13 +131,20 @@ export function DashboardSidebar({
       <div
         className={cn(
           "flex shrink-0 items-center border-b border-border",
-          railCollapsed ? "justify-center px-1 py-2" : "justify-between gap-2 px-3 py-2",
+          railCollapsed ? "justify-center px-1 py-3" : "justify-between gap-2 px-4 py-3",
         )}
       >
         {!railCollapsed && (
-          <h2 className="text-sm font-semibold tracking-tight text-heading">
-            Clients
-          </h2>
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-sm font-semibold tracking-tight text-heading">
+              Clients
+            </h2>
+            {clients.length > 0 && (
+              <span className="figure rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">
+                {clients.length}
+              </span>
+            )}
+          </div>
         )}
         <button
           type="button"
@@ -143,7 +161,7 @@ export function DashboardSidebar({
       </div>
 
       {!railCollapsed && (
-        <div className="shrink-0 border-b border-border px-4 py-4">
+        <div className="shrink-0 border-b border-border px-3 py-3">
           <div className="relative">
             <Search
               className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -186,7 +204,7 @@ export function DashboardSidebar({
 
       <div
         className={cn(
-          "flex flex-1 flex-col gap-1.5 overflow-y-auto p-2",
+          "flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2",
           railCollapsed && "items-center px-1",
           !railCollapsed && "px-2",
         )}
@@ -289,7 +307,7 @@ export function DashboardSidebar({
                 "fixed inset-y-0 left-0 z-40 border-r border-border shadow-elevation-lg",
                 mobileOpen ? "translate-x-0" : "-translate-x-full",
               )
-            : "relative border-r border-border",
+            : "sticky top-20 max-h-[calc(100vh-6.5rem)] self-start rounded-2xl border border-border shadow-elevation-sm",
         )}
       >
         {isMobile && mobileOpen && (

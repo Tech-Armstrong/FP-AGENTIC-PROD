@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { SectionLabel } from "./ui/SectionHeading";
 import {
   ALL_SPOUSE_UI_PATHS,
   flattenSpouseFieldToAirtable,
@@ -99,18 +100,6 @@ function draftFromSpouse(spouse: SpouseData): Record<SpouseUiFieldPath, string> 
   return draft;
 }
 
-function SectionLabel({ icon, text }: { icon: string; text: string }) {
-  return (
-    <div className="mb-2 flex items-center gap-2">
-      <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-gray-900 text-[10px] text-white dark:bg-gray-100 dark:text-gray-900">
-        {icon}
-      </span>
-      <span className="text-[11px] font-bold uppercase tracking-widest text-gray-600 dark:text-gray-400">
-        {text}
-      </span>
-    </div>
-  );
-}
 
 function statusText(status: FieldStatus, error?: string): string | null {
   if (status === "saving") return "Saving…";
@@ -254,9 +243,6 @@ export function SpouseDetailsPanel({
 
   return (
     <div className="spouse-details-panel space-y-4">
-      <p className="text-xs text-gray-500 dark:text-gray-400">
-        Edit spouse fields inline — changes save to Airtable on blur or Enter.
-      </p>
 
       <section>
         <SectionLabel icon="👤" text="Personal Details" />

@@ -5,24 +5,33 @@ import { ThemeToggle } from "./ThemeToggle";
 
 export function Header() {
   return (
-    <header className="app-chrome sticky top-0 z-20 border-b border-border/80 bg-surface/95 shadow-elevation-sm backdrop-blur-sm">
-      <div className="mx-auto flex max-w-[90rem] items-center justify-between gap-6 px-5 py-3 sm:px-8 lg:px-10">
-        <div className="flex min-w-0 items-center gap-5">
-          <div className="shrink-0 rounded-[length:var(--radius-control)] bg-surface">
+    <header className="app-chrome sticky top-0 z-20 border-b border-border/80 bg-surface/80 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-[90rem] items-center justify-between gap-4 px-5 sm:px-8 lg:px-10">
+        <div className="flex min-w-0 items-center gap-4">
+          {/* Navy wordmark in light mode; off-white wordmark (dark --heading) in dark mode. */}
+          <span role="img" aria-label="Armstrong Invest" className="shrink-0">
             <Image
-              src="/armstrong-invest-logo.png"
-              alt="Armstrong Invest"
-              width={1200}
-              height={219}
-              className="h-16 w-auto max-w-[min(400px,48vw)] object-contain object-left sm:h-[4.5rem]"
+              src="/armstrong-invest-logo.svg"
+              alt=""
+              width={1393}
+              height={231}
+              className="h-9 w-auto sm:h-10 dark:hidden"
               priority
             />
-          </div>
-          <div className="hidden min-w-0 border-l border-border pl-5 sm:block">
-            <p className="text-micro text-xs font-medium uppercase tracking-widest">
+            <Image
+              src="/armstrong-invest-logo-dark.svg"
+              alt=""
+              width={1393}
+              height={231}
+              className="hidden h-9 w-auto sm:h-10 dark:block"
+              priority
+            />
+          </span>
+          <div className="hidden min-w-0 border-l border-border pl-4 md:block">
+            <p className="text-micro text-[10px] font-medium uppercase leading-none tracking-[0.14em]">
               Investor workspace
             </p>
-            <h1 className="text-base font-semibold text-heading sm:text-lg">
+            <h1 className="mt-1 text-[15px] font-semibold leading-tight text-heading">
               Client Dashboard
             </h1>
           </div>

@@ -1,17 +1,20 @@
 "use client";
 
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTheme } from "next-themes";
 import { z } from "zod";
 import {
   Bar,
   BarChart as RechartsBarChart,
   CartesianGrid,
+  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
+  type TooltipProps,
 } from "recharts";
+import { ChartTooltipCard } from "@/components/ui/ChartTooltip";
 import { formatChartValue, getBrandAccent } from "@/lib/chartTools";
 import { ChartEmptyState } from "./ChartToolShell";
 
@@ -30,6 +33,19 @@ export const BarChartProps = z.object({
 
 export type BarChartComponentProps = z.infer<typeof BarChartProps>;
 
+function BarTooltip({ active, payload, label, color, caption }: TooltipProps<number, string> & { color: string; caption?: string }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <ChartTooltipCard
+      key={String(label)}
+      label={String(label)}
+      value={formatChartValue(Number(payload[0].value))}
+      color={color}
+      caption={caption}
+    />
+  );
+}
+
 export function BarChart({
   title,
   data,
@@ -39,8 +55,10 @@ export function BarChart({
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
   const accent = getBrandAccent(isDark);
-  const tickColor = isDark ? "#94a3b8" : "#64748b";
-  const gridColor = isDark ? "#2d3748" : "#e4e9ef";
+  const tickColor = isDark ? "#9ba1b4" : "#6c7289";
+  const gridColor = isDark ? "#272c44" : "#e1e4ec";
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const gradId = `bar-grad-${useId().replace(/:/g, "")}`;
 
   const rows = useMemo(
     () =>
@@ -71,7 +89,15 @@ export function BarChart({
           <RechartsBarChart
             data={rows}
             margin={{ top: 8, right: 8, left: 4, bottom: xAxisLabel ? 28 : 8 }}
+            onMouseMove={(st) => setHoverIdx(typeof st?.activeTooltipIndex === "number" ? st.activeTooltipIndex : null)}
+            onMouseLeave={() => setHoverIdx(null)}
           >
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={accent} stopOpacity={1} />
+                <stop offset="100%" stopColor={accent} stopOpacity={0.65} />
+              </linearGradient>
+            </defs>
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridColor} />
             <XAxis
               dataKey="label"
@@ -113,24 +139,32 @@ export function BarChart({
               }
             />
             <Tooltip
-              cursor={{ fill: isDark ? "rgba(45,212,191,0.08)" : "rgba(15,118,110,0.08)" }}
-              formatter={(value: number) => [formatChartValue(value), ""]}
-              labelFormatter={(label) => String(label)}
-              contentStyle={{
-                backgroundColor: isDark ? "#1a2029" : "#ffffff",
-                border: `1px solid ${isDark ? "#2d3748" : "#e4e9ef"}`,
-                borderRadius: "8px",
-                fontSize: "12px",
-                color: isDark ? "#cbd5e1" : "#334155",
-              }}
+              content={<BarTooltip color={accent} caption={yAxisLabel} />}
+              cursor={{ fill: isDark ? "rgba(58,173,220,0.08)" : "rgba(4,102,150,0.06)", radius: 6 }}
+              animationDuration={180}
+              animationEasing="ease-out"
+              wrapperStyle={{ outline: "none", zIndex: 30 }}
             />
             <Bar
               dataKey="value"
-              fill={accent}
-              radius={[4, 4, 0, 0]}
+              fill={`url(#${gradId})`}
+              radius={[6, 6, 0, 0]}
               maxBarSize={48}
               name="Value"
-            />
+              animationDuration={700}
+              animationEasing="ease-out"
+            >
+              {rows.map((r, i) => (
+                <Cell
+                  key={r.label}
+                  fill={`url(#${gradId})`}
+                  style={{
+                    transition: "opacity 250ms ease",
+                    opacity: hoverIdx == null || hoverIdx === i ? 1 : 0.6,
+                  }}
+                />
+              ))}
+            </Bar>
           </RechartsBarChart>
         </ResponsiveContainer>
       </div>

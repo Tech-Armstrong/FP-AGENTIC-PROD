@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from education_fields import (
-    EDUCATION_DESTINATION_FIELDS,
+    EDUCATION_PATCH_FIELDS,
     EducationPatchValidationError,
     validate_education_patch_fields,
 )
@@ -13,7 +13,7 @@ from spouse_fields import (
     validate_spouse_patch_fields,
 )
 
-CLIENT_PATCH_FIELDS = SPOUSE_AIRTABLE_FIELDS | EDUCATION_DESTINATION_FIELDS
+CLIENT_PATCH_FIELDS = SPOUSE_AIRTABLE_FIELDS | EDUCATION_PATCH_FIELDS
 
 
 class ClientPatchValidationError(ValueError):
@@ -32,7 +32,7 @@ def validate_client_patch_fields(fields: dict) -> dict[str, str | float | None]:
 
     spouse_subset = {k: v for k, v in fields.items() if k in SPOUSE_AIRTABLE_FIELDS}
     education_subset = {
-        k: v for k, v in fields.items() if k in EDUCATION_DESTINATION_FIELDS
+        k: v for k, v in fields.items() if k in EDUCATION_PATCH_FIELDS
     }
 
     validated: dict[str, str | float | None] = {}

@@ -46,6 +46,7 @@ from financial_plan_runner import (  # noqa: E402
     run_financial_plan_for_client,
     start_financial_plan_for_client,
 )
+from education_fields import EDUCATION_STREAM_FIELDS  # noqa: E402
 from client_patch_fields import (  # noqa: E402
     ClientPatchValidationError,
     validate_client_patch_fields,
@@ -752,10 +753,15 @@ def fetch_airtable_record_fields(record_id: str) -> dict:
 
 def patch_airtable_record(record_id: str, fields: dict) -> dict:
     logger.info("patch_airtable_record record_id=%s fields=%s", record_id, list(fields))
+    body: dict = {"fields": fields}
+    # Stream fields may be single-selects missing an option (e.g. MBA); let Airtable add it.
+    # Values are already whitelisted by education_fields.coerce_education_stream.
+    if any(key in EDUCATION_STREAM_FIELDS for key in fields):
+        body["typecast"] = True
     resp = http_requests.patch(
         f"{AIRTABLE_URL}/{record_id}",
         headers=AIRTABLE_HEADERS,
-        json={"fields": fields},
+        json=body,
     )
     if resp.status_code == 404:
         raise HTTPException(status_code=404, detail="Client record not found in Airtable")

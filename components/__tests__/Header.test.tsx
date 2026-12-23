@@ -22,11 +22,11 @@ function renderHeader() {
 }
 
 describe("Header", () => {
-  it("renders Armstrong Invest logo with correct alt text", () => {
+  it("renders the Armstrong Invest logo in light and dark versions", () => {
     renderHeader();
-    const logo = screen.getByAltText("Armstrong Invest");
-    expect(logo).toBeTruthy();
-    expect(logo.getAttribute("src")).toContain("armstrong-invest-logo");
+    const logo = screen.getByRole("img", { name: "Armstrong Invest" });
+    const srcs = Array.from(logo.querySelectorAll("img")).map((img) => img.getAttribute("src"));
+    expect(srcs).toEqual(["/armstrong-invest-logo.svg", "/armstrong-invest-logo-dark.svg"]);
   });
 
   it("renders theme toggle", () => {

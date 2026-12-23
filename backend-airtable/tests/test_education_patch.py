@@ -90,3 +90,25 @@ def test_patch_client_data_updates_education_destination(mock_patch, mock_get):
         payload["client_data"]["education_planning"][0]["graduation_destination"]
         == "International"
     )
+
+
+def test_stream_fields_are_accepted_and_normalized():
+    from education_fields import validate_education_patch_fields as validate
+
+    assert validate({"child_1_graduation_stream": "btech"}) == {"child_1_graduation_stream": "B.Tech"}
+    assert validate({"child_2_post_graduation_stream": "m.b.a"}) == {"child_2_post_graduation_stream": "MBA"}
+
+
+def test_stream_rejects_values_outside_its_level():
+    from education_fields import coerce_education_stream
+
+    with pytest.raises(EducationPatchValidationError, match="Invalid education stream"):
+        coerce_education_stream("child_1_graduation_stream", "MBA")
+    with pytest.raises(EducationPatchValidationError, match="Stream is required"):
+        coerce_education_stream("child_1_post_graduation_stream", "")
+
+
+def test_client_patch_accepts_stream_fields():
+    from client_patch_fields import validate_client_patch_fields
+
+    assert validate_client_patch_fields({"child_3_graduation_stream": "MBBS"}) == {"child_3_graduation_stream": "MBBS"}

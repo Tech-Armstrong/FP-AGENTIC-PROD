@@ -18,7 +18,10 @@ describe("GoalOrderDialog", () => {
   it("opens in the AI-suggested order with year, amount and score", () => {
     render(<GoalOrderDialog goals={goals} onConfirm={vi.fn()} onCancel={vi.fn()} />);
     expect(rowNames()).toEqual(["Retirement", "Vaccation", "Car"]);
-    expect(screen.getByText(/Due 2055 · needs ₹9,74,78,722 · AI suggestion #1 \(score 5.4\)/)).toBeInTheDocument();
+    const retirement = screen.getAllByTestId("goal-order-row")[0];
+    expect(within(retirement).getByText("₹9,74,78,722")).toBeInTheDocument();
+    expect(within(retirement).getByText("by 2055")).toBeInTheDocument();
+    expect(within(retirement).getByTitle("AI priority score 5.4")).toHaveTextContent("#1");
     expect(screen.getByText("Mostly funded")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Move Retirement up/ })).toBeDisabled();
     expect(screen.getByRole("button", { name: /Move Car down/ })).toBeDisabled();

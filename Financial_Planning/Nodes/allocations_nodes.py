@@ -623,7 +623,7 @@ def plan_goals(state: ClientState):
                     
                     # import pickle 
                     if rap > 0.1*round(float(goal["target_corpus"])): 
-                        print(f"target corpus: {round(float(goal["target_corpus"]))}")
+                        print(f"target corpus: {round(float(goal['target_corpus']))}")
                         file=os.path.join(os.path.dirname(os.path.dirname(__file__)), 'College_Fees_Scrapper', 'default_post_graduation_fees.pkl')
                         with open(file, 'rb') as f: 
                             graduation_details=pickle.load(f) 

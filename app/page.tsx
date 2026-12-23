@@ -17,7 +17,7 @@ function HomeContent() {
       <PolicyDocumentHitl />
       <ChartTools />
       <CopilotSidebar
-        defaultOpen
+        defaultOpen={false}
         instructions={prompt}
         AssistantMessage={CustomAssistantMessage}
         labels={{
@@ -27,9 +27,10 @@ function HomeContent() {
           placeholder: "Ask any questions about client's data..",
         }}
       >
-        <div className="min-h-screen bg-gray-50 flex flex-col dark:bg-gray-950">
+        <div className="page-wash flex min-h-screen flex-col">
           <Header />
-          <main className="w-full max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8 flex-grow">
+          {/* Same width and side padding as the Header row, so content lines up with the logo. */}
+          <main className="mx-auto w-full max-w-[90rem] flex-grow px-5 py-8 sm:px-8 lg:px-10">
             <ClientsDashboard />
           </main>
           <Footer />

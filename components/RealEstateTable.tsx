@@ -41,7 +41,7 @@ export function RealEstateTable({ properties }: { properties: RealEstateProperty
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-xs">
         <thead>
-          <tr className={`bg-gray-900 text-white dark:bg-gray-800 ${ROW}`}>
+          <tr className={`border-b-2 border-gray-200 bg-gray-100 text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-400 ${ROW}`}>
             <th className={`${TH} text-left`}>Property</th>
             <th className={`${TH} text-right`}>Current Value</th>
             <th className={`${TH} text-right`}>Rental Income</th>
@@ -86,12 +86,12 @@ export function RealEstateTable({ properties }: { properties: RealEstateProperty
           })}
         </tbody>
         <tfoot>
-          <tr className="bg-gray-900 font-semibold text-white dark:bg-gray-800">
+          <tr className="border-t-2 border-gray-200 bg-gray-50 font-semibold text-navy-900 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
             <td className={`${TD} text-left text-sm`}>Total</td>
             <td className={`${TD} text-right text-sm`}>
               {fmtInr(rows.reduce((s, p) => s + (currentValue(p) ?? 0), 0))}
             </td>
-            <td className={`${TD} text-right text-sm text-emerald-300`}>
+            <td className={`${TD} text-right text-sm text-emerald-700 dark:text-emerald-400`}>
               {fmtInr(rows.reduce((s, p) => s + (p.rental_income ?? 0), 0))}/mo
             </td>
             <td className={TD} />
