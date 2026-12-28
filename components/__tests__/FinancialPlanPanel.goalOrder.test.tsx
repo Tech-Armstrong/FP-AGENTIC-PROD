@@ -138,6 +138,7 @@ describe("FinancialPlanPanel goal order (human in the loop)", () => {
     renderPanel(vi.fn(), [
       { id: "plan-1", label: "Master Plan", overrides: null, appliedRates: emptyAppliedRates(), inputSnapshot: snapshot, summary },
     ]);
+    fireEvent.click(screen.getByRole("tab", { name: /Prioritized goals/ }));
     expect(screen.getByText(/Order set by the advisor/)).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "AI score" })).toBeInTheDocument();
   });

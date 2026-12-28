@@ -7,19 +7,23 @@ import {
   Bank,
   DownloadSimple,
   Flag,
-  Heartbeat,
   Money,
   PiggyBank,
-  Pulse,
   ShieldCheck,
   Sparkle,
   Check,
+  CheckCircle,
+  PencilSimpleLine,
   WarningCircle,
+  X,
+  Info,
+  HandCoins,
+  ListNumbers,
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
 import { SectionTitle } from "./ui/SectionHeading";
 import { SlidingTabs } from "./ui/SlidingTabs";
-import { BTN_PRIMARY, ModalEyebrow, ModalShell } from "./ui/Modal";
+import { BTN_PRIMARY, BTN_SECONDARY, ModalEyebrow, ModalShell } from "./ui/Modal";
 import { cn } from "@/lib/utils";
 import type { EducationChildBlock } from "@/lib/educationPlanningView";
 import {
@@ -27,6 +31,9 @@ import {
   type PlanInputSnapshot,
 } from "@/lib/planInputValidation";
 import { SsyTrackerSection, type SsySummaryEntry } from "./SsyTrackerSection";
+import { PlanDeckSections, type DeckPreview } from "./PlanDeckOverview";
+import { PLAN_GROUPS } from "./DeckSlides";
+import { NavSection, SectionNavigator } from "./ui/SectionNavigator";
 import { GoalOrderDialog, type GoalOrderItem } from "./GoalOrderDialog";
 import { PieChart } from "./generative-ui/PieChart";
 
@@ -680,6 +687,115 @@ function FundingTable({ rows }: { rows: FundedFromRow[] }) {
   );
 }
 
+/** Notice at the bottom of the screen (PPT progress, plan cancelled, errors), off the plan page. */
+function PlanToast({
+  msg,
+  detail,
+  type,
+  busy = false,
+  onClose,
+}: {
+  msg: string;
+  detail?: string;
+  type: "info" | "success" | "error";
+  /** Work in progress: shows a spinner and stays until the next message replaces it. */
+  busy?: boolean;
+  onClose: () => void;
+}) {
+  React.useEffect(() => {
+    if (type === "error" || busy) return; // errors and work in progress stay
+    const id = window.setTimeout(onClose, type === "success" ? 5000 : 8000);
+    return () => window.clearTimeout(id);
+  }, [msg, type, busy, onClose]);
+  const ToneIcon = type === "success" ? CheckCircle : type === "error" ? WarningCircle : Info;
+  return (
+    <div className="pointer-events-none fixed inset-x-4 bottom-8 z-[90] flex justify-center">
+      <div
+        key={msg}
+        role={type === "error" ? "alert" : "status"}
+        className="chart-tip-enter pointer-events-auto flex w-full max-w-md items-center gap-3.5 rounded-2xl border border-border bg-surface py-3.5 pl-4 pr-3 shadow-[0_18px_40px_-16px_rgba(11,14,30,0.35)] dark:shadow-[0_18px_40px_-16px_rgba(0,0,0,0.7)]"
+      >
+        <span
+          className={cn(
+            "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset",
+            type === "success" && "bg-green-50 text-green-600 ring-green-100 dark:bg-green-950/50 dark:text-green-300 dark:ring-green-900",
+            type === "error" && "bg-red-50 text-red-600 ring-red-100 dark:bg-red-950/50 dark:text-red-300 dark:ring-red-900",
+            type === "info" && "bg-blue-50 text-blue-700 ring-blue-100 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-900",
+          )}
+          aria-hidden
+        >
+          {busy ? (
+            <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700 dark:border-blue-900 dark:border-t-blue-300" />
+          ) : (
+            <ToneIcon size={22} weight="duotone" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[0.95rem] font-semibold leading-snug text-heading">{msg}</p>
+          {detail ? <p className="mt-0.5 truncate text-[13px] leading-snug text-muted-foreground">{detail}</p> : null}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Dismiss"
+          className="shrink-0 rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-canvas hover:text-heading"
+        >
+          <X size={16} weight="bold" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PlanReadyDialog({
+  label,
+  onViewPlan,
+  onEditDetails,
+}: {
+  label: string;
+  onViewPlan: () => void;
+  onEditDetails?: () => void;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onViewPlan();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onViewPlan]);
+
+  return (
+    <ModalShell labelledBy="plan-ready-title" className="max-w-[460px]">
+      <div className="px-7 pb-6 pt-8">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-green-50 text-green-700 ring-1 ring-inset ring-green-100 dark:bg-green-950/40 dark:text-green-300 dark:ring-green-900">
+          <CheckCircle size={22} weight="duotone" />
+        </span>
+        <div className="mt-4">
+          <ModalEyebrow>Financial plan</ModalEyebrow>
+        </div>
+        <h2 id="plan-ready-title" className="mt-1 font-display text-lg font-semibold tracking-[-0.015em] text-heading">
+          {label} is ready
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-body">
+          Review the plan and download the deck. To try different numbers, edit the client details
+          and make a new version; this one stays available.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-canvas/50 px-7 py-4">
+        {onEditDetails ? (
+          <button type="button" onClick={onEditDetails} className={BTN_SECONDARY}>
+            <PencilSimpleLine size={16} weight="duotone" />
+            Edit client details
+          </button>
+        ) : null}
+        <button type="button" onClick={onViewPlan} className={BTN_PRIMARY} autoFocus>
+          View plan
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
 function PlanWarningOverlay({
   title,
   message,
@@ -820,6 +936,8 @@ export function FinancialPlanPanel({
   currentInputSnapshot,
   actionSlot,
   reviewHidden = false,
+  onEditDetails,
+  clientName,
 }: {
   recordId: string | null;
   disabled?: boolean;
@@ -853,6 +971,10 @@ export function FinancialPlanPanel({
   actionSlot?: HTMLElement | null;
   /** Hide the plan review card (the advisor is editing inputs); dialogs still show. */
   reviewHidden?: boolean;
+  /** Switch the workspace to the client details so the advisor can change inputs. */
+  onEditDetails?: () => void;
+  /** Shown in notices, e.g. "PPT downloaded for Arvind". */
+  clientName?: string | null;
 }) {
   const [loading, setLoading] = React.useState(false);
   const [pptLoading, setPptLoading] = React.useState(false);
@@ -870,14 +992,23 @@ export function FinancialPlanPanel({
     inputSnapshot: PlanInputSnapshot;
   } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  // Deck slides 1-5 per plan version, fetched once from the version's workflow_state.
+  const [previews, setPreviews] = React.useState<
+    Record<string, { data: DeckPreview | null; error: string | null; loading: boolean }>
+  >({});
+  // Label of a plan that just finished; shows the "plan ready" dialog.
+  const [readyPlanLabel, setReadyPlanLabel] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<{
     msg: string;
     type: "info" | "success" | "error";
+    detail?: string;
+    busy?: boolean;
   } | null>(null);
 
   React.useEffect(() => {
     setError(null);
     setStatus(null);
+    setReadyPlanLabel(null);
   }, [recordId]);
 
   React.useEffect(() => {
@@ -953,19 +1084,20 @@ export function FinancialPlanPanel({
     inputSnapshot: PlanInputSnapshot,
   ) => {
     if (data.summary) {
+      const label = nextPlanTabLabel(planTabs.length);
       onPlanComplete({
         overrides: runOverrides,
         appliedRates: resolveAppliedRates(originalRates, runOverrides),
         inputSnapshot,
         summary: data.summary,
         workflowState: data.workflow_state,
-        label: nextPlanTabLabel(planTabs.length),
+        label,
       });
+      setStatus(null);
+      setReadyPlanLabel(label);
+      return;
     }
-    setStatus({
-      msg: "Plan ready — review below.",
-      type: "success",
-    });
+    setStatus({ msg: "The plan finished but returned no summary.", type: "error" });
   };
 
   const runPlan = async (educationTargetsPayload?: EducationTargetPayload[]) => {
@@ -1064,12 +1196,38 @@ export function FinancialPlanPanel({
   const activeTab = planTabs.find((tab) => tab.id === activeTabId);
   const s = activeTab?.summary;
   const activeWorkflowState = activeTab?.workflowState;
+  const activePreview = activeTab ? previews[activeTab.id] : undefined;
 
+  React.useEffect(() => {
+    if (!activeTab?.workflowState || previews[activeTab.id]) return;
+    const id = activeTab.id;
+    setPreviews((prev) => ({ ...prev, [id]: { data: null, error: null, loading: true } }));
+    fetch("/api/financial-plan/deck-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow_state: activeTab.workflowState }),
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Request failed");
+        setPreviews((prev) => ({ ...prev, [id]: { data: data as DeckPreview, error: null, loading: false } }));
+      })
+      .catch((e: Error) => {
+        setPreviews((prev) => ({ ...prev, [id]: { data: null, error: e.message, loading: false } }));
+      });
+  }, [activeTab, previews]);
+
+  const forClient = clientName?.trim().replace(/^(mr|mrs|ms|dr)\.?\s+/i, "") || "this client";
   const downloadPpt = async () => {
     if (!activeWorkflowState) return;
     setPptLoading(true);
     setError(null);
-    setStatus({ msg: "Generating PowerPoint…", type: "info" });
+    setStatus({
+      msg: `Generating PPT for ${forClient}…`,
+      detail: "Building the deck. This can take a minute.",
+      type: "info",
+      busy: true,
+    });
     try {
       const res = await fetch("/api/financial-plan/ppt", {
         method: "POST",
@@ -1098,32 +1256,19 @@ export function FinancialPlanPanel({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setStatus({ msg: "PowerPoint downloaded.", type: "success" });
+      setStatus({
+        msg: `PPT downloaded for ${forClient}`,
+        detail: `Saved as ${filename}`,
+        type: "success",
+      });
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);
-      setStatus({ msg, type: "error" });
+      setStatus({ msg: `PPT for ${forClient} failed`, detail: msg, type: "error" });
     } finally {
       setPptLoading(false);
     }
   };
-
-  const sb = s?.spending_behavior;
-  const savingPct =
-    sb && typeof sb.saving_ratio === "number"
-      ? sb.saving_ratio * 100
-      : null;
-  const expensePct =
-    sb && typeof sb.expense_ratio === "number"
-      ? sb.expense_ratio * 100
-      : null;
-  const redFlag = Boolean(sb?.red_flag);
-  const liqFlag = String(s?.liquidity_flag ?? "");
-  const flex = String(s?.flexibility ?? "");
-  const liqOk = liqFlag.toLowerCase().includes("ok");
-  const flexOk =
-    flex.toLowerCase().includes("medium") ||
-    flex.toLowerCase().includes("high");
 
   const makePlanButton = (
     <button
@@ -1152,6 +1297,8 @@ export function FinancialPlanPanel({
     </button>
   );
   const slotted = actionSlot !== undefined;
+  const closeReadyDialog = React.useCallback(() => setReadyPlanLabel(null), []);
+  const closeToast = React.useCallback(() => setStatus(null), []);
 
   return (
     <>
@@ -1163,6 +1310,23 @@ export function FinancialPlanPanel({
           note={goalOrder.note}
           onConfirm={confirmGoalOrder}
           onCancel={cancelGoalOrder}
+        />
+      ) : null}
+      {status && !loading && !goalOrder ? (
+        <PlanToast msg={status.msg} detail={status.detail} type={status.type} busy={status.busy} onClose={closeToast} />
+      ) : null}
+      {readyPlanLabel && !loading ? (
+        <PlanReadyDialog
+          label={readyPlanLabel}
+          onViewPlan={closeReadyDialog}
+          onEditDetails={
+            onEditDetails
+              ? () => {
+                  setReadyPlanLabel(null);
+                  onEditDetails();
+                }
+              : undefined
+          }
         />
       ) : null}
       {warningOverlay ? (
@@ -1220,25 +1384,6 @@ export function FinancialPlanPanel({
         )}
 
         <div className={cn("p-5 sm:p-6 empty:hidden", !slotted && "bg-canvas/40")}>
-          {status ? (
-            <div
-              className={cn(
-                "mb-4 rounded-lg px-4 py-3 text-sm font-medium",
-                status.type === "info" && "bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200",
-                status.type === "success" && "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200",
-                status.type === "error" && "bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-300",
-              )}
-            >
-              {status.msg}
-            </div>
-          ) : null}
-
-          {error && status?.type !== "error" ? (
-            <div className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-300">
-              {error}
-            </div>
-          ) : null}
-
           {planTabs.length > 0 ? (
             <SlidingTabs
               tabs={planTabs.map((tab) => tab.id)}
@@ -1257,6 +1402,17 @@ export function FinancialPlanPanel({
                 <h2 className="font-display text-2xl font-semibold tracking-[-0.02em] text-heading">
                   Plan review
                 </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                {onEditDetails ? (
+                  <button
+                    type="button"
+                    onClick={onEditDetails}
+                    className="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold text-body transition-colors hover:bg-canvas hover:text-heading"
+                  >
+                    <PencilSimpleLine size={16} weight="duotone" />
+                    Edit client details
+                  </button>
+                ) : null}
                 {activeWorkflowState ? (
                   <button
                     type="button"
@@ -1279,137 +1435,31 @@ export function FinancialPlanPanel({
                     )}
                   </button>
                 ) : null}
+                </div>
               </div>
 
               <CashflowWarning summary={s} />
 
-              {/* Financial health */}
-              <div className="mb-7">
-                <ReviewSectionTitle icon={Heartbeat}>Financial health</ReviewSectionTitle>
-                {redFlag ? (
-                  <div className="mb-3.5 border-l-4 border-amber-500 bg-amber-50 py-2.5 pl-3.5 pr-3 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
-                    <p className="mb-1 text-[0.78rem] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-300">
-                      Spending ratio alert
-                    </p>
-                    <p className="text-[0.85rem] leading-relaxed">
-                      Spending ratio exceeds recommended threshold. Consider
-                      reviewing discretionary expenses.
-                    </p>
-                  </div>
-                ) : null}
-                <KvGrid
-                  items={[
-                    {
-                      label: "Savings rate",
-                      value: (
-                        <span
-                          className={cn(
-                            savingPct != null &&
-                              savingPct >= 20 &&
-                              "text-emerald-700 dark:text-emerald-400",
-                            savingPct != null &&
-                              savingPct < 20 &&
-                              savingPct >= 10 &&
-                              "text-orange-700 dark:text-orange-400",
-                            savingPct != null &&
-                              savingPct < 10 &&
-                              "text-red-700 dark:text-red-400",
-                          )}
-                        >
-                          {savingPct != null ? `${savingPct.toFixed(1)}%` : "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Expense ratio",
-                      value: (
-                        <span
-                          className={cn(
-                            expensePct != null &&
-                              expensePct <= 60 &&
-                              "text-emerald-700 dark:text-emerald-400",
-                            expensePct != null &&
-                              expensePct > 60 &&
-                              expensePct <= 70 &&
-                              "text-orange-700 dark:text-orange-400",
-                            expensePct != null &&
-                              expensePct > 70 &&
-                              "text-red-700 dark:text-red-400",
-                          )}
-                        >
-                          {expensePct != null ? `${expensePct.toFixed(1)}%` : "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Liquidity",
-                      value: (
-                        <span
-                          className={cn(
-                            "inline-block rounded px-2 py-0.5 text-[0.8rem] font-semibold",
-                            liqOk
-                              ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
-                              : "border border-orange-300 bg-orange-50 text-orange-800 dark:border-orange-700 dark:bg-orange-950/50 dark:text-orange-200",
-                          )}
-                        >
-                          {liqFlag || "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Flexibility",
-                      value: (
-                        <span
-                          className={cn(
-                            "inline-block rounded px-2 py-0.5 text-[0.8rem] font-semibold",
-                            flexOk
-                              ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
-                              : "border border-orange-300 bg-orange-50 text-orange-800 dark:border-orange-700 dark:bg-orange-950/50 dark:text-orange-200",
-                          )}
-                        >
-                          {flex || "—"}
-                        </span>
-                      ),
-                    },
-                  ]}
-                />
-              </div>
+              <SectionNavigator groupOrder={PLAN_GROUPS}>
+              <PlanDeckSections
+                preview={activePreview?.data ?? null}
+                hideEmptyLiabilities={Boolean(s.loan_prepayment_preview?.recommended_strategy_by_loan?.length)}
+                ssyDetail={s.ssy_summary_preview?.length ? <SsyTrackerSection rows={s.ssy_summary_preview} /> : undefined}
+                loading={activePreview?.loading ?? Boolean(activeWorkflowState)}
+                error={activePreview?.error ?? null}
+                onRetry={() =>
+                  setPreviews((prev) => {
+                    if (!activeTab) return prev;
+                    const next = { ...prev };
+                    delete next[activeTab.id];
+                    return next;
+                  })
+                }
+              />
 
-              {/* Risk */}
-              <div className="mb-7">
-                <ReviewSectionTitle icon={Pulse}>Risk appetite</ReviewSectionTitle>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200">
-                  {(() => {
-                    const ra = s.risk_appetite as Record<string, unknown> | undefined;
-                    const inner = ra?.risk_appetite as
-                      | { risk_appetite?: string; reason?: string }
-                      | string
-                      | undefined;
-                    const label =
-                      typeof inner === "string"
-                        ? inner
-                        : inner && typeof inner === "object"
-                          ? inner.risk_appetite
-                          : null;
-                    const reason =
-                      inner && typeof inner === "object" ? inner.reason : undefined;
-                    return (
-                      <>
-                        <p className="font-semibold text-navy-900 dark:text-sky-300">
-                          {label ?? "—"}
-                        </p>
-                        {reason ? (
-                          <p className="mt-2 text-[0.85rem] leading-relaxed text-slate-600 dark:text-slate-400">
-                            {reason}
-                          </p>
-                        ) : null}
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
 
               {/* Surplus & pools */}
+              <NavSection id="surplus" label="Surplus & asset pools" icon={ArrowsLeftRight} group="Cashflow" order={145} mergeInto="cash-journey">
               <div className="mb-7">
                 <ReviewSectionTitle icon={ArrowsLeftRight}>
                   Surplus &amp; asset pools
@@ -1441,8 +1491,10 @@ export function FinancialPlanPanel({
                   ]}
                 />
               </div>
+              </NavSection>
 
               {s.term_insurance_requirement ? (
+                <NavSection id="term" label="Term insurance" icon={ShieldCheck} group="Policies" order={185} replacedBy="policy-summary">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={ShieldCheck}>
                     Term insurance requirement
@@ -1489,9 +1541,12 @@ export function FinancialPlanPanel({
                     </p>
                   ) : null}
                 </div>
+                </NavSection>
               ) : null}
 
-              {s.loan_prepayment_preview ? (
+              {/* The deck preview's Liabilities sections replace this table when they load. */}
+              {s.loan_prepayment_preview && !activePreview?.data?.liabilities?.loans.length ? (
+                <NavSection id="loans" label="Loan prepayment" icon={Bank} group="Liabilities" order={255}>
                 <div className="mb-7">
                   <ReviewSectionTitle icon={Bank}>Loan prepayment</ReviewSectionTitle>
                   <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
@@ -1622,10 +1677,12 @@ export function FinancialPlanPanel({
                     Pending advisor approval.
                   </p>
                 </div>
+                </NavSection>
               ) : null}
 
               {s.wealth_at_retirement_preview &&
               (s.wealth_at_retirement_preview.rows?.length ?? 0) > 0 ? (
+                <NavSection id="wealth" label="Wealth at retirement" icon={PiggyBank} group="Goals" order={405} mergeInto="goal-retirement">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={PiggyBank}>
                     Wealth at retirement
@@ -1686,9 +1743,11 @@ export function FinancialPlanPanel({
                     </div>
                   </div>
                 </div>
+                </NavSection>
               ) : null}
 
               {s.annuity_preview ? (
+                <NavSection id="annuity" label="Retirement annuity" icon={Money} group="Goals" order={425} mergeInto="goal-retirement">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={Money}>
                     Retirement annuity
@@ -1808,10 +1867,12 @@ export function FinancialPlanPanel({
                     tracker&apos;s remaining balance is unchanged.
                   </p>
                 </div>
+                </NavSection>
               ) : null}
 
               {/* Goal allocations — cards like reference HTML */}
               {s.goal_allocation_preview && s.goal_allocation_preview.length > 0 ? (
+                <NavSection id="goals" label="Goal allocations" icon={Flag} group="Goals" order={125} replacedBy="goal-summary">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={Flag}>
                     Goal allocations
@@ -1941,14 +2002,19 @@ export function FinancialPlanPanel({
                     })}
                   </div>
                 </div>
+                </NavSection>
               ) : null}
 
-              {s.ssy_summary_preview && s.ssy_summary_preview.length > 0 ? (
-                <SsyTrackerSection rows={s.ssy_summary_preview} />
+              {s.ssy_summary_preview && s.ssy_summary_preview.length > 0 &&
+              !activePreview?.data?.assets?.categories.some((c) => c.key === "ssy") ? (
+                <NavSection id="ssy" label="Sukanya Samriddhi" icon={HandCoins} group="Assets" order={335}>
+                  <SsyTrackerSection rows={s.ssy_summary_preview} />
+                </NavSection>
               ) : null}
 
               {/* Prioritized goals table */}
               {s.sorted_goals_preview && s.sorted_goals_preview.length > 0 ? (
+                <NavSection id="priority" label="Prioritized goals" icon={ListNumbers} group="Goals" order={115} mergeInto="goal-summary">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={Bank}>
                     Prioritized goals
@@ -1996,8 +2062,9 @@ export function FinancialPlanPanel({
                     </table>
                   </div>
                 </div>
+                </NavSection>
               ) : null}
-
+              </SectionNavigator>
             </div>
           ) : null}
         </div>

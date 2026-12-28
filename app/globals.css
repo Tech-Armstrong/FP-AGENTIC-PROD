@@ -589,6 +589,19 @@ input[type="number"] {
   .chart-tip-enter, .chart-tip-meter { animation: none; }
 }
 
+/* Plan review: progress rings fill in; the cash-flow snake draws itself, then its stops pop in. */
+@keyframes ring-draw { from { stroke-dasharray: 0 var(--ring-len); } }
+.ring-draw { animation: ring-draw 900ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes snake-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.snake-draw { stroke-dasharray: 1; animation: snake-draw 1600ms cubic-bezier(0.65, 0, 0.35, 1) both; }
+@keyframes snake-stop { from { opacity: 0; transform: scale(0.4); } to { opacity: 1; transform: none; } }
+.snake-stop { transform-box: fill-box; transform-origin: center; animation: snake-stop 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+@keyframes snake-pulse { 0% { opacity: 0.55; transform: scale(1); } 100% { opacity: 0; transform: scale(2.1); } }
+.snake-pulse { transform-box: fill-box; transform-origin: center; animation: snake-pulse 2.2s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .ring-draw, .snake-draw, .snake-stop, .snake-pulse { animation: none; }
+}
+
 /* Goal priority list. Entrance uses backwards fill only, so the sortable transform takes over after. */
 @keyframes goal-row-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes goal-rank-pop { 0% { transform: scale(0.7); opacity: 0.4; } 60% { transform: scale(1.08); } 100% { transform: none; opacity: 1; } }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -18,9 +18,10 @@ export interface ClientListItem {
 }
 
 function clientInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+  // "Mr. Abhishek Kapoor" -> "AK", not "MA": the title is not part of the name.
+  const parts = name.replace(/^(mr|mrs|ms|dr)\.?\s+/i, "").trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
   }
   return (parts[0]?.slice(0, 2) ?? "?").toUpperCase();
 }
@@ -92,6 +93,8 @@ type DashboardSidebarProps = {
   onSelect: (id: string) => void;
   loadingList: boolean;
   error: string | null;
+  /** Bump to collapse the sidebar (e.g. when a plan opens); 0 does nothing. */
+  collapseSignal?: number;
 };
 
 export function DashboardSidebar({
@@ -100,6 +103,7 @@ export function DashboardSidebar({
   onSelect,
   loadingList,
   error,
+  collapseSignal = 0,
 }: DashboardSidebarProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const {
@@ -110,7 +114,12 @@ export function DashboardSidebar({
     toggleCollapsed,
     closeMobile,
     expandSidebar,
+    collapseSidebar,
   } = useDashboardSidebar();
+
+  useEffect(() => {
+    if (collapseSignal > 0) collapseSidebar();
+  }, [collapseSignal, collapseSidebar]);
 
   const filteredClients = useMemo(
     () => filterClients(clients, searchQuery),

@@ -951,6 +951,7 @@ export function ClientsDashboard() {
   // After a plan exists, the advisor can step back to the inputs (plan review hidden) and return.
   // Once a plan exists the workspace splits into two views: the plan review and the client details.
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("plan");
+  const [sidebarCollapseSignal, setSidebarCollapseSignal] = useState(0);
   const heroRef = useRef<HTMLElement>(null);
 
   const activePlanTab = planTabs.find((t) => t.id === activePlanTabId) ?? null;
@@ -1042,22 +1043,31 @@ export function ClientsDashboard() {
     workflowState?: Record<string, unknown>;
     label?: string;
   }) => {
-    setPlanTabs((prev) => {
-      const id = `plan-${Date.now()}-${prev.length}`;
-      const label = payload.label ?? nextPlanTabLabel(prev.length);
-      const tab: PlanTab = {
+    // The id is made once, outside the state updater: React may run an updater twice
+    // (Strict Mode), and a second id would leave the active tab pointing at nothing.
+    const id = `plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setPlanTabs((prev) => [
+      ...prev,
+      {
         id,
-        label,
+        label: payload.label ?? nextPlanTabLabel(prev.length),
         overrides: payload.overrides,
         appliedRates: payload.appliedRates,
         inputSnapshot: payload.inputSnapshot,
         summary: payload.summary,
         workflowState: payload.workflowState,
-      };
-      setActivePlanTabId(id);
-      return [...prev, tab];
-    });
+      },
+    ]);
+    setActivePlanTabId(id);
     setWorkspaceView("plan");
+    // Give the plan the full width and bring its top into view.
+    setSidebarCollapseSignal((n) => n + 1);
+    requestAnimationFrame(() => {
+      const hero = heroRef.current;
+      if (hero && hero.getBoundingClientRect().top < 0) {
+        window.scrollTo({ top: Math.max(0, hero.getBoundingClientRect().top + window.scrollY - 88), behavior: "smooth" });
+      }
+    });
   };
 
   const hasPlan = planTabs.length > 0;
@@ -1324,6 +1334,7 @@ export function ClientsDashboard() {
         onSelect={setSelectedId}
         loadingList={loadingList}
         error={error}
+        collapseSignal={sidebarCollapseSignal}
       />
 
       {/* ── Main area ── */}
@@ -1438,6 +1449,11 @@ export function ClientsDashboard() {
               currentInputSnapshot={currentInputSnapshot}
               actionSlot={planActionSlot}
               reviewHidden={hasPlan && workspaceView === "details"}
+              clientName={cd?.name}
+              onEditDetails={() => {
+                selectWorkspaceView("details");
+                selectTab("overview");
+              }}
             />
 
             {/* ── Client details view: hidden (not unmounted) while the plan view is open ── */}

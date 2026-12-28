@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import {
   FinancialPlanPanel,
   emptyAppliedRates,
@@ -102,19 +102,22 @@ describe("FinancialPlanPanel loan prepayment section", () => {
   it("renders affordability, liquidity and one row per loan", () => {
     renderWithSummary({ loan_prepayment_preview: preview });
 
-    expect(screen.getByText("Loan prepayment")).toBeInTheDocument();
-    expect(screen.getByText("17.3%")).toBeInTheDocument();
-    expect(screen.getByText("Normal")).toBeInTheDocument();
-    expect(screen.getByText("Safe capacity today")).toBeInTheDocument();
-    expect(screen.getByText("Home loan")).toBeInTheDocument();
-    expect(screen.getByText("Immediate")).toBeInTheDocument();
-    expect(screen.getByText("Reduce tenure")).toBeInTheDocument();
-    expect(screen.getByText("₹3,10,000")).toBeInTheDocument();
-    expect(screen.getByText("No extra payment")).toBeInTheDocument();
-    expect(screen.getByText(/Pending advisor approval/)).toBeInTheDocument();
-    expect(screen.getByText(/lender minimum prepayment amount/)).toBeInTheDocument();
+    // The review shows one section at a time; open the loan section from the section list.
+    fireEvent.click(screen.getByRole("tab", { name: /Loan prepayment/ }));
+    const section = within(screen.getByRole("tabpanel", { name: "Loan prepayment" }));
+    expect(section.getByText("Loan prepayment")).toBeInTheDocument();
+    expect(section.getByText("17.3%")).toBeInTheDocument();
+    expect(section.getByText("Normal")).toBeInTheDocument();
+    expect(section.getByText("Safe capacity today")).toBeInTheDocument();
+    expect(section.getByText("Home loan")).toBeInTheDocument();
+    expect(section.getByText("Immediate")).toBeInTheDocument();
+    expect(section.getByText("Reduce tenure")).toBeInTheDocument();
+    expect(section.getByText("₹3,10,000")).toBeInTheDocument();
+    expect(section.getByText("No extra payment")).toBeInTheDocument();
+    expect(section.getByText(/Pending advisor approval/)).toBeInTheDocument();
+    expect(section.getByText(/lender minimum prepayment amount/)).toBeInTheDocument();
     expect(
-      screen.queryByText(/would reduce goal funding/),
+      section.queryByText(/would reduce goal funding/),
     ).not.toBeInTheDocument();
   });
 
