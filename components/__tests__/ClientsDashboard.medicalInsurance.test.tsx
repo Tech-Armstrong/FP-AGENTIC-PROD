@@ -193,9 +193,10 @@ describe("ClientsDashboard financial overview", () => {
     vi.stubGlobal("fetch", makeFetch(detail));
     render(<ClientsDashboard />);
     fireEvent.click(await screen.findByRole("button", { name: "Jane Doe" }));
-    expect((await screen.findByText("Cash at Bank")).nextElementSibling?.textContent).toContain("70.00L");
-    expect(screen.getByText("Net Worth").nextElementSibling?.textContent).toContain("70.00L");
-    expect(screen.getByText("Investable Cash").nextElementSibling?.textContent).toContain("56.00L");
+    expect((await screen.findByText("Cash at bank")).nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Net worth").nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Total assets").nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Investable cash").nextElementSibling?.textContent).toContain("56.00L");
   });
 
   it("hides the Medical Insurance section when there are no policies", async () => {
@@ -205,7 +206,7 @@ describe("ClientsDashboard financial overview", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Jane Doe" }));
 
     // Anchor: an Overview stat that is always present once the detail loads.
-    await screen.findByText("Total Investments");
+    await screen.findByText("Total investments");
     expect(screen.queryByText("Medical Insurance")).toBeNull();
   });
 });

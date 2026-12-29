@@ -117,6 +117,10 @@ def _honorific(name, prefix):
     return f"{prefix} {name}"
 
 
+def _without_title(name):
+    return re.sub(r"^(mr|mrs|ms|dr)\.?\s+", "", str(name or "").strip(), flags=re.I)
+
+
 def _words(n):
     words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight",
              "nine", "ten", "eleven", "twelve"]
@@ -326,7 +330,8 @@ def _personal(fs, review_on):
     spouse = _honorific(client.get("spouse_name"), "Mrs.")
     name = _honorific(client.get("name"), "Mr.")
     values = {
-        "client_display_name": f"Mr. & Mrs. {client.get('name')}" if spouse else name,
+        # "Mr. & Mrs. Kapoor", not "Mr. & Mrs. Mr. Kapoor": drop a title already in the name.
+        "client_display_name": f"Mr. & Mrs. {_without_title(client.get('name'))}" if spouse else name,
         "review_date": f"{review_on:%B %Y}",
         "client_name": name,
         "client_dob": _fmt_date(client.get("date_of_birth")),

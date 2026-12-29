@@ -1,4 +1,4 @@
-"""Plan 0017: the Postgres store gives the mapper the same input Airtable did.
+"""Plan 0019: the Postgres store gives the mapper the same input Airtable did.
 
 Needs a throwaway Postgres database whose name contains "test":
     TEST_DATABASE_URL=postgresql://user@localhost:5432/fp_test python -m pytest backend-airtable/tests/test_postgres_store.py
@@ -100,6 +100,7 @@ def test_patch_spouse_and_education(store, record_id):
         "spouse_dob": "1987-03-04", "spouse_investment_direct_equity_value": 150000.0,
         "spouse_investment_fd_bond_invested_amount": 100000.0, "spouse_investment_fd_bond_rate_intrest": 7.25,
         "child_2_graduation_destination": "Domestic", "child_2_post_graduation_destination": "International",
+        "child_1_graduation_stream": "B.Tech", "child_1_post_graduation_stream": "MBA",
     })
     f = store.get_fields(record_id)
     assert f["spouse_dob"] == "1987-03-04" and f["spouse_name"] == "Partner"
@@ -107,6 +108,9 @@ def test_patch_spouse_and_education(store, record_id):
     assert f["spouse_investment_fd_bond_rate_intrest"] == pytest.approx(0.0725)
     assert f["child_2_graduation_destination"] == "Domestic"
     assert f["child_2_post_graduation_destination"] == "International"
+    assert f["child_1_graduation_stream"] == "B.Tech"          # was MBBS
+    assert f["child_1_post_graduation_stream"] == "MBA"        # PG row created by the stream edit
+    assert f["child_1_graduation_destination"] == "Domestic"   # untouched
 
 
 def test_patch_clearing_values_removes_rows(store, record_id):

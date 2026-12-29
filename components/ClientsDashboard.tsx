@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useTheme } from "next-themes";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { useCopilotAction, useCopilotReadable } from "@copilotkit/react-core";
 import { SearchResults } from "./generative-ui/SearchResults";
 import { CurrentDateTool } from "./generative-ui/CurrentDateTool";
@@ -15,6 +14,20 @@ import {
   emptyAppliedRates,
 } from "./FinancialPlanPanel";
 import { DashboardSidebar } from "./DashboardSidebar";
+import { IntakeStartCards } from "./IntakeStartCards";
+import { IconTile, SectionLabel, SectionTitle, type Tone } from "./ui/SectionHeading";
+import { SlidingTabs } from "./ui/SlidingTabs";
+import { ChartTooltipCard } from "./ui/ChartTooltip";
+
+const CHART_MODES = ["detailed", "liquid"] as const;
+const WORKSPACE_VIEWS = ["plan", "details"] as const;
+type WorkspaceView = (typeof WORKSPACE_VIEWS)[number];
+const WORKSPACE_VIEW_META: Record<WorkspaceView, [typeof PresentationChart, Tone, string]> = {
+  plan: [PresentationChart, "blue", "Financial plan"],
+  details: [IdentificationCard, "navy", "Client details"],
+};
+import { cn } from "@/lib/utils";
+import { Baby, Briefcase, ClipboardText, HandHeart, Info, IdentificationCard, PresentationChart, SquaresFour, SlidersHorizontal, Flag } from "@phosphor-icons/react";
 import { SpouseDetailsPanel, spouseFromClientData, type SpouseData } from "./SpouseDetailsPanel";
 import { RealEstateTable, type RealEstateProperty } from "./RealEstateTable";
 import { MarriageGoalsSection, type MarriageGoalRow } from "./MarriageGoalsSection";
@@ -118,7 +131,7 @@ function inr(n: number | null | undefined): string {
   if (!n) return "—";
   if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(2)}Cr`;
   if (n >= 1_00_000)    return `₹${(n / 1_00_000).toFixed(2)}L`;
-  return `₹${n.toLocaleString("en-IN")}`;
+  return `₹${Math.round(n).toLocaleString("en-IN")}`;
 }
 
 function pct(r: number) { return r ? `${(r * 100).toFixed(2)}%` : "—"; }
@@ -309,32 +322,34 @@ type RsuMarketMeta = {
 
 function KvGrid({ items }: { items: Record<string, string | number | null | undefined> }) {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 mb-4">
+    <dl className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
       {Object.entries(items).map(([k, v]) => (
-        <div key={k} className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/60">
-          <p className="mb-1 text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400">{k}</p>
-          <p className="break-words text-sm font-semibold text-gray-800 dark:text-gray-100">{v ?? "—"}</p>
+        <div key={k} className="rounded-xl border border-border bg-surface px-4 py-3">
+          <dt className="mb-1 text-xs font-medium text-muted-foreground">{k}</dt>
+          <dd className="break-words text-sm font-semibold text-heading">{v ?? "—"}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
 function DataTable({ rows }: { rows: Record<string, ReactNode>[] }) {
-  if (!rows.length) return <p className="text-xs italic text-gray-400 dark:text-gray-500">No data recorded.</p>;
+  if (!rows.length) return <p className="text-sm italic text-muted-foreground">No data recorded.</p>;
   const cols = Object.keys(rows[0]);
   return (
-    <div className="overflow-x-auto mb-2">
-      <table className="w-full text-xs border-collapse">
+    <div className="mb-2 overflow-x-auto rounded-xl border border-border">
+      <table className="w-full border-collapse text-[13px]">
         <thead>
-          <tr className="bg-gray-100 dark:bg-gray-800">
-            {cols.map(c => <th key={c} className="whitespace-nowrap border-b-2 border-gray-200 px-3 py-1.5 text-left font-semibold text-gray-500 dark:border-gray-600 dark:text-gray-400">{c}</th>)}
+          <tr className="bg-muted/60">
+            {cols.map(c => (
+              <th key={c} className="whitespace-nowrap border-b border-border px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">{c}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
-            <tr key={i} className="border-b border-gray-100 last:border-0 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800/50">
-              {cols.map(c => <td key={c} className="whitespace-nowrap px-3 py-1.5 text-gray-700 dark:text-gray-300">{r[c] ?? "—"}</td>)}
+            <tr key={i} className="border-b border-border/70 transition-colors last:border-0 hover:bg-blue-50/40 dark:hover:bg-white/[0.03]">
+              {cols.map(c => <td key={c} className="whitespace-nowrap px-4 py-2.5 text-body">{r[c] ?? "—"}</td>)}
             </tr>
           ))}
         </tbody>
@@ -343,22 +358,43 @@ function DataTable({ rows }: { rows: Record<string, ReactNode>[] }) {
   );
 }
 
-function SectionLabel({ icon, text }: { icon: string; text: string }) {
+type MetricTone = "default" | "positive" | "negative" | "warning";
+const METRIC_TONE: Record<MetricTone, string> = {
+  default: "text-heading",
+  positive: "text-green-700 dark:text-green-400",
+  negative: "text-red-600 dark:text-red-400",
+  warning: "text-amber-600 dark:text-amber-400",
+};
+
+function Metric({ label, value, tone = "default", children }: { label: string; value: string; tone?: MetricTone; children?: ReactNode }) {
   return (
-    <div className="flex items-center gap-2 mt-5 mb-2 first:mt-0">
-      <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-gray-900 text-[10px] text-white dark:bg-gray-100 dark:text-gray-900">{icon}</span>
-      <span className="text-[11px] font-bold uppercase tracking-widest text-gray-600 dark:text-gray-400">{text}</span>
+    <div className="rounded-xl border border-border bg-surface px-4 py-3 transition-colors hover:border-blue-200 dark:hover:border-blue-900">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <p className={cn("figure mt-1 text-[1.05rem] font-semibold", METRIC_TONE[tone])}>{value}</p>
+      {children}
     </div>
   );
 }
 
-function StatBox({ label, value, color = "text-gray-900 dark:text-gray-100" }: { label: string; value: string; color?: string }) {
-  return (
-    <div className="rounded-lg border border-blue-100 bg-white px-3 py-2.5 dark:border-blue-900/50 dark:bg-gray-900">
-      <p className="mb-1 text-[10px] uppercase tracking-wider text-gray-500 dark:text-gray-400">{label}</p>
-      <p className={`text-sm font-bold ${color}`}>{value}</p>
-    </div>
-  );
+/** Uppercase eyebrow used for card titles. */
+function Eyebrow({ children, className }: { children: ReactNode; className?: string }) {
+  return <p className={cn("text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground", className)}>{children}</p>;
+}
+
+function ageFromDob(dob: string | null | undefined): number | null {
+  if (!dob) return null;
+  const d = new Date(dob);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  if (now.getMonth() < d.getMonth() || (now.getMonth() === d.getMonth() && now.getDate() < d.getDate())) age -= 1;
+  return age >= 0 && age < 130 ? age : null;
+}
+
+function initialsOf(name: string | null | undefined): string {
+  const parts = (name ?? "").replace(/^(mr|mrs|ms|dr)\.?\s+/i, "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "—";
+  return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
 }
 
 function InlineRateCell({
@@ -407,54 +443,106 @@ function InlineRateCell({
 }
 
 // ── Donut chart (canvas-based, no extra lib) ──────────────────────────────────
+/** SVG path for one ring segment between two angles (radians, 0 = 12 o'clock, clockwise). */
+function ringSegment(cx: number, cy: number, rOut: number, rIn: number, a0: number, a1: number): string {
+  const pt = (r: number, a: number) => [cx + r * Math.sin(a), cy - r * Math.cos(a)];
+  // A full ring can't be one arc; split it in two halves.
+  if (a1 - a0 >= Math.PI * 2 - 1e-6) {
+    return [
+      ringSegment(cx, cy, rOut, rIn, a0, a0 + Math.PI),
+      ringSegment(cx, cy, rOut, rIn, a0 + Math.PI, a0 + Math.PI * 2),
+    ].join(" ");
+  }
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  const [x0, y0] = pt(rOut, a0), [x1, y1] = pt(rOut, a1);
+  const [x2, y2] = pt(rIn, a1), [x3, y3] = pt(rIn, a0);
+  return `M${x0} ${y0} A${rOut} ${rOut} 0 ${large} 1 ${x1} ${y1} L${x2} ${y2} A${rIn} ${rIn} 0 ${large} 0 ${x3} ${y3} Z`;
+}
+
 function DonutChart({ slices }: { slices: { label: string; value: number; color: string }[] }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { resolvedTheme } = useTheme();
-  const total = slices.reduce((s, x) => s + x.value, 0);
-  const holeColor = resolvedTheme === "dark" ? "#111827" : "#ffffff";
+  const shown = slices.filter(s => s.value > 0);
+  const total = shown.reduce((s, x) => s + x.value, 0);
+  const [hover, setHover] = useState<number | null>(null);
+  const [tip, setTip] = useState<{ x: number; y: number } | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !total) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+  const SIZE = 184, C = SIZE / 2, R_OUT = 86, R_IN = 60;
+  let acc = 0;
+  const arcs = shown.map(s => {
+    const a0 = (acc / total) * Math.PI * 2;
+    acc += s.value;
+    const a1 = (acc / total) * Math.PI * 2;
+    return { ...s, a0, a1, mid: (a0 + a1) / 2 };
+  });
+  const active = hover != null ? arcs[hover] : null;
 
-    const W = canvas.width, H = canvas.height;
-    const cx = W / 2, cy = H / 2;
-    const outerR = Math.min(cx, cy) - 4;
-    const innerR = outerR * 0.55;
-
-    ctx.clearRect(0, 0, W, H);
-    let angle = -Math.PI / 2;
-    slices.forEach(s => {
-      const sweep = (s.value / total) * 2 * Math.PI;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, outerR, angle, angle + sweep);
-      ctx.closePath();
-      ctx.fillStyle = s.color;
-      ctx.fill();
-      angle += sweep;
-    });
-
-    // Donut hole
-    ctx.beginPath();
-    ctx.arc(cx, cy, innerR, 0, 2 * Math.PI);
-    ctx.fillStyle = holeColor;
-    ctx.fill();
-  }, [slices, total, holeColor]);
+  const track = (e: ReactMouseEvent) => {
+    const r = boxRef.current?.getBoundingClientRect();
+    if (r) setTip({ x: e.clientX - r.left, y: e.clientY - r.top });
+  };
+  const clear = () => { setHover(null); setTip(null); };
 
   return (
-    <div className="flex flex-col items-center">
-      <canvas ref={canvasRef} width={200} height={200} />
-      <div className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-1">
-        {slices.map(s => (
-          <div key={s.label} className="flex items-center gap-1 text-[10px] text-gray-600 dark:text-gray-400">
-            <span className="inline-block w-2 h-2 rounded-sm flex-shrink-0" style={{ background: s.color }} />
-            {s.label}
+    <div className="flex w-full flex-col items-center">
+      <div ref={boxRef} className="relative h-[184px] w-[184px]" onMouseLeave={clear}>
+        <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="h-full w-full overflow-visible" role="img" aria-label="Portfolio allocation">
+          {arcs.map((a, i) => {
+            const lift = hover === i ? 3 : 0;
+            return (
+              <path
+                key={a.label}
+                d={ringSegment(C, C, R_OUT, R_IN, a.a0, a.a1)}
+                fill={a.color}
+                stroke="var(--color-surface, #fff)"
+                strokeWidth={2}
+                strokeLinejoin="round"
+                onMouseEnter={() => setHover(i)}
+                onMouseMove={track}
+                className="cursor-pointer transition-[transform,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                style={{
+                  transform: `translate(${Math.sin(a.mid) * lift}px, ${-Math.cos(a.mid) * lift}px)`,
+                  opacity: hover == null || hover === i ? 1 : 0.55,
+                }}
+              />
+            );
+          })}
+        </svg>
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-10 text-center">
+          <span className="text-[11px] font-medium text-muted-foreground">Total</span>
+          <span className="figure-display text-xl text-heading">{inr(total)}</span>
+        </div>
+        {active && tip ? (
+          <div
+            className="pointer-events-none absolute z-20 transition-[left,top] duration-150 ease-out"
+            style={{ left: tip.x, top: tip.y, transform: "translate(-50%, calc(-100% - 10px))" }}
+          >
+            <ChartTooltipCard
+              key={active.label}
+              label={active.label}
+              value={inr(active.value)}
+              color={active.color}
+              share={total ? active.value / total : null}
+            />
           </div>
-        ))}
+        ) : null}
       </div>
+      <ul className="mt-5 grid w-full grid-cols-1 gap-y-0.5 text-xs" onMouseLeave={clear}>
+        {arcs.map((s, i) => (
+          <li
+            key={s.label}
+            onMouseEnter={() => setHover(i)}
+            className={cn(
+              "flex cursor-default items-center gap-2 rounded-md px-1.5 py-1 text-body transition-[background-color,opacity] duration-200",
+              hover === i && "bg-canvas",
+              hover != null && hover !== i && "opacity-50",
+            )}
+          >
+            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: s.color }} />
+            <span className="min-w-0 flex-1 truncate">{s.label}</span>
+            <span className="figure font-semibold text-heading">{total ? `${Math.round((s.value / total) * 100)}%` : "—"}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -850,7 +938,8 @@ export function ClientsDashboard() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [error, setError]             = useState<string | null>(null);
   const [activeTab, setActiveTab]     = useState<"overview" | "kids" | "spouse" | "liabilities">("overview");
-  const [chartMode, setChartMode]     = useState<"detailed" | "liquid">("detailed");
+  const [tabDir, setTabDir]           = useState<1 | -1>(1);
+  const [chartMode, setChartMode]     = useState<(typeof CHART_MODES)[number]>("detailed");
   const [planTabs, setPlanTabs] = useState<PlanTab[]>([]);
   const [activePlanTabId, setActivePlanTabId] = useState<string | null>(null);
   const [epfRatePct, setEpfRatePct] = useState("");
@@ -865,6 +954,13 @@ export function ClientsDashboard() {
     useState<Record<string, { ug?: string; pg?: string }>>({});
   const [desiredMonthlyAnnuity, setDesiredMonthlyAnnuity] = useState("");
   const [retirementAgeInput, setRetirementAgeInput] = useState("");
+  /** Corner of the client card where the plan panel renders its Make plan button. */
+  const [planActionSlot, setPlanActionSlot] = useState<HTMLElement | null>(null);
+  // After a plan exists, the advisor can step back to the inputs (plan review hidden) and return.
+  // Once a plan exists the workspace splits into two views: the plan review and the client details.
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("plan");
+  const [sidebarCollapseSignal, setSidebarCollapseSignal] = useState(0);
+  const heroRef = useRef<HTMLElement>(null);
 
   const activePlanTab = planTabs.find((t) => t.id === activePlanTabId) ?? null;
   const activePlanSummary = activePlanTab?.summary;
@@ -901,6 +997,7 @@ export function ClientsDashboard() {
     setActiveTab("overview");
     setPlanTabs([]);
     setActivePlanTabId(null);
+    setWorkspaceView("plan");
     fetch(`/api/airtable/clients/${selectedId}`)
       .then(r => r.json())
       .then(data => { if (data.error) throw new Error(data.error); setDetail(data); setLoadingDetail(false); })
@@ -954,21 +1051,43 @@ export function ClientsDashboard() {
     workflowState?: Record<string, unknown>;
     label?: string;
   }) => {
-    setPlanTabs((prev) => {
-      const id = `plan-${Date.now()}-${prev.length}`;
-      const label = payload.label ?? nextPlanTabLabel(prev.length);
-      const tab: PlanTab = {
+    // The id is made once, outside the state updater: React may run an updater twice
+    // (Strict Mode), and a second id would leave the active tab pointing at nothing.
+    const id = `plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setPlanTabs((prev) => [
+      ...prev,
+      {
         id,
-        label,
+        label: payload.label ?? nextPlanTabLabel(prev.length),
         overrides: payload.overrides,
         appliedRates: payload.appliedRates,
         inputSnapshot: payload.inputSnapshot,
         summary: payload.summary,
         workflowState: payload.workflowState,
-      };
-      setActivePlanTabId(id);
-      return [...prev, tab];
+      },
+    ]);
+    setActivePlanTabId(id);
+    setWorkspaceView("plan");
+    // Give the plan the full width and bring its top into view.
+    setSidebarCollapseSignal((n) => n + 1);
+    requestAnimationFrame(() => {
+      const hero = heroRef.current;
+      if (hero && hero.getBoundingClientRect().top < 0) {
+        window.scrollTo({ top: Math.max(0, hero.getBoundingClientRect().top + window.scrollY - 88), behavior: "smooth" });
+      }
     });
+  };
+
+  const hasPlan = planTabs.length > 0;
+  const showDetails = !hasPlan || workspaceView === "details";
+  const selectWorkspaceView = (view: WorkspaceView) => {
+    if (view === workspaceView) return;
+    setWorkspaceView(view);
+    // Only scroll if the view switcher has gone above the sticky header (64px).
+    const hero = heroRef.current;
+    if (hero && hero.getBoundingClientRect().top < 72) {
+      window.scrollTo({ top: Math.max(0, hero.getBoundingClientRect().top + window.scrollY - 88) });
+    }
   };
 
   useCopilotReadable({ description: "List of financial planning clients", value: clients });
@@ -1059,26 +1178,26 @@ export function ClientsDashboard() {
 
   // ── Chart slices ───────────────────────────────────────────────────────────
   const detailedSlices = [
-    { label: "EPF",             value: epfVal,       color: "#4299e1" },
-    { label: "PPF",             value: ppfVal,       color: "#63b3ed" },
-    { label: "NPS",             value: npsVal,       color: "#90cdf4" },
-    { label: "ULIP",            value: ulipVal,      color: "#bee3f8" },
-    { label: "Mutual Funds",    value: mfVal,        color: "#48bb78" },
-    { label: "Direct Equity",   value: eqVal,        color: "#ed8936" },
-    { label: "Fixed Deposits",  value: fdVal,        color: "#9f7aea" },
-    { label: "Real Estate",     value: reVal,        color: "#f6ad55" },
-    { label: "REITs",           value: reitVal,      color: "#fc8181" },
-    { label: "PMS / AIF",       value: pmsVal,       color: "#68d391" },
-    { label: "Bonds",           value: bondVal,      color: "#76e4f7" },
-    { label: "ESOPs (Vested)",  value: esopVested,   color: "#b794f4" },
-    { label: "ESOPs (Unvested)",value: esopUnvested, color: "#d6bcfa" },
+    { label: "EPF",             value: epfVal,       color: "#046696" },
+    { label: "PPF",             value: ppfVal,       color: "#0a8ac4" },
+    { label: "NPS",             value: npsVal,       color: "#3aaddc" },
+    { label: "ULIP",            value: ulipVal,      color: "#9fd5ee" },
+    { label: "Mutual Funds",    value: mfVal,        color: "#1f7836" },
+    { label: "Direct Equity",   value: eqVal,        color: "#3d932b" },
+    { label: "Fixed Deposits",  value: fdVal,        color: "#3034a0" },
+    { label: "Real Estate",     value: reVal,        color: "#4a4fbb" },
+    { label: "REITs",           value: reitVal,      color: "#75cf51" },
+    { label: "PMS / AIF",       value: pmsVal,       color: "#b5e39d" },
+    { label: "Bonds",           value: bondVal,      color: "#9da3e2" },
+    { label: "ESOPs (Vested)",  value: esopVested,   color: "#7b7a7f" },
+    { label: "ESOPs (Unvested)",value: esopUnvested, color: "#c9c4c9" },
   ].filter(s => s.value > 0);
 
   const liquidSlices = [
-    { label: "Liquid (MF + Equity + REITs)", value: mfVal + eqVal + reitVal, color: "#48bb78" },
-    { label: "Fixed (RE + Bonds + PMS + FD + ESOPs)", value: reVal + bondVal + pmsVal + fdVal + esopVested, color: "#ed8936" },
-    { label: "Retirement (EPF + PPF + NPS + ULIP)", value: epfVal + ppfVal + npsVal + ulipVal, color: "#4299e1" },
-    { label: "ESOPs (Unvested)", value: esopUnvested, color: "#d6bcfa" },
+    { label: "Liquid (MF + Equity + REITs)", value: mfVal + eqVal + reitVal, color: "#1f7836" },
+    { label: "Fixed (RE + Bonds + PMS + FD + ESOPs)", value: reVal + bondVal + pmsVal + fdVal + esopVested, color: "#4a4fbb" },
+    { label: "Retirement (EPF + PPF + NPS + ULIP)", value: epfVal + ppfVal + npsVal + ulipVal, color: "#0a8ac4" },
+    { label: "ESOPs (Unvested)", value: esopUnvested, color: "#c9c4c9" },
   ].filter(s => s.value > 0);
 
   const chartSlices = chartMode === "detailed" ? detailedSlices : liquidSlices;
@@ -1086,6 +1205,21 @@ export function ClientsDashboard() {
   // ── Goals & liabilities shorthand ─────────────────────────────────────────
   const goals      = detail?.client_data?.financial_goals ?? [];
   const liabilities = detail?.client_data?.liabilities ?? [];
+  // Retirement is always a goal in the plan (the workflow adds it), so list it even when Airtable has no row for it.
+  const retirementGoalRow = (() => {
+    if (goals.some((g) => String(g.goal_name ?? "").trim().toLowerCase() === "retirement")) return null;
+    const dob = cd?.date_of_birth ? new Date(cd.date_of_birth) : null;
+    const retAge = Number(retirementAgeInput || cd?.retirement_age);
+    const year = dob && !Number.isNaN(dob.getTime()) && retAge > 0 ? dob.getFullYear() + retAge : null;
+    const planCorpus = activePlanSummary?.sorted_goals_preview?.find(
+      (g) => String(g.goal_name ?? "").trim().toLowerCase() === "retirement",
+    )?.corpus_needed;
+    return {
+      Goal: "Retirement",
+      "Capital Required": planCorpus != null ? `${inr(planCorpus)} (plan corpus)` : "Calculated in plan",
+      "Target Year": year != null ? String(year) : "—",
+    };
+  })();
   const liabilitiesToShow = liabilities.filter((item) => {
     const type = String(item.type ?? "").toLowerCase();
     const name = String((item as { name?: string }).name ?? "").toLowerCase();
@@ -1187,9 +1321,20 @@ export function ClientsDashboard() {
   };
 
 
-  const TAB = "px-4 py-1.5 text-xs font-semibold border-b-2 -mb-px cursor-pointer transition-colors";
-  const ACTIVE_TAB = `${TAB} border-blue-900 bg-gray-50 text-blue-900 dark:border-blue-400 dark:bg-gray-800 dark:text-blue-300`;
-  const IDLE_TAB   = `${TAB} border-transparent text-gray-500 hover:text-blue-700 dark:text-gray-400 dark:hover:text-blue-300`;
+  const TAB = "group inline-flex items-center gap-2.5 rounded-xl py-1.5 pl-1.5 pr-4 text-sm font-semibold cursor-pointer";
+  const selectTab = (tab: (typeof detailTabs)[number]) => {
+    setTabDir(detailTabs.indexOf(tab) >= detailTabs.indexOf(activeTab) ? 1 : -1);
+    setActiveTab(tab);
+  };
+  const TAB_ICON: Record<(typeof detailTabs)[number], [typeof SquaresFour, Tone]> = {
+    overview: [SquaresFour, "blue"],
+    kids: [Baby, "green"],
+    spouse: [HandHeart, "navy"],
+    liabilities: [Flag, "green"],
+  };
+  const clientAge = ageFromDob(cd?.date_of_birth);
+  const PLAN_INPUT = "figure rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-heading shadow-[inset_0_1px_1px_rgba(11,14,30,0.04)] transition placeholder:text-muted-foreground/70 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10";
+  const liabilityShare = totalInvestments > 0 ? Math.min(100, (totalLiabilities / totalInvestments) * 100) : 0;
 
   return (
     <div className="relative flex w-full gap-4">
@@ -1199,23 +1344,98 @@ export function ClientsDashboard() {
         onSelect={setSelectedId}
         loadingList={loadingList}
         error={error}
+        collapseSignal={sidebarCollapseSignal}
       />
 
       {/* ── Main area ── */}
       <div className="min-w-0 flex-1">
         {!selectedId && (
-          <div className="flex h-64 items-center justify-center rounded-xl border-2 border-dashed border-gray-200 text-sm text-gray-400 dark:border-gray-700 dark:text-gray-500">
-            Select a client to view their financial summary
-          </div>
+          <section className="relative flex min-h-[460px] flex-col justify-center overflow-hidden rounded-2xl border border-border bg-surface px-8 py-14 shadow-elevation-sm sm:px-14">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/armstrong-mark.svg" alt="" aria-hidden className="pointer-events-none absolute -bottom-16 -right-10 h-[380px] w-[380px] opacity-[0.07] dark:opacity-[0.09]" />
+            <Eyebrow className="text-blue-700 dark:text-blue-300">Investor workspace</Eyebrow>
+            <h2 className="mt-3 max-w-xl font-display text-[2.4rem] font-semibold leading-[1.12] tracking-[-0.025em] text-heading">
+              Select a client to open their financial picture.
+            </h2>
+            <p className="mt-4 max-w-lg text-[0.95rem] leading-relaxed text-muted-foreground">
+              Review holdings, cash flow and goals in one place, then generate a complete plan and a client-ready deck.
+            </p>
+            <IntakeStartCards />
+            {clients.length > 0 && (
+              <p className="mt-8 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                <Briefcase className="h-3.5 w-3.5" />
+                {clients.length} clients in your book
+              </p>
+            )}
+          </section>
         )}
         {selectedId && loadingDetail && (
-          <div className="flex items-center justify-center h-64">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500" />
+          <div className="flex h-[460px] flex-col items-center justify-center gap-3 rounded-2xl border border-border bg-surface shadow-elevation-sm">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-blue-100 border-t-blue-700 dark:border-blue-950 dark:border-t-blue-400" />
+            <p className="text-sm text-muted-foreground">Loading client…</p>
           </div>
         )}
 
         {detail && !loadingDetail && (
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-5">
+            <section ref={heroRef} className="relative overflow-hidden rounded-2xl border border-border bg-surface px-6 py-5 shadow-elevation-sm">
+              <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-2/3 bg-[radial-gradient(60%_120%_at_100%_0%,rgba(10,138,196,0.10),transparent_70%)] dark:bg-[radial-gradient(60%_120%_at_100%_0%,rgba(58,173,220,0.12),transparent_70%)]" />
+              <div className="relative flex flex-wrap items-center gap-5">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-navy-900 via-blue-800 to-blue-600 text-lg font-semibold tracking-wide text-white shadow-elevation-md" aria-hidden>
+                  {initialsOf(cd?.name)}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <Eyebrow>Client</Eyebrow>
+                  <p className="mt-0.5 truncate font-display text-[1.9rem] font-semibold leading-tight tracking-[-0.025em] text-heading">
+                    {cd?.name ?? "—"}
+                  </p>
+                  <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+                    {[
+                      clientAge != null ? `Age ${clientAge}` : null,
+                      cd?.organization_name || null,
+                      cd?.retirement_age ? `Retires at ${cd.retirement_age}` : null,
+                    ].filter(Boolean).map((t, i) => (
+                      <span key={i} className="inline-flex items-center gap-2">
+                        {i > 0 && <span className="h-1 w-1 rounded-full bg-border" aria-hidden />}
+                        {t}
+                      </span>
+                    ))}
+                  </p>
+                </div>
+                <div className="ml-auto flex shrink-0 items-center gap-2.5">
+                  <a
+                    href={`/intake?client=${encodeURIComponent(detail.record_id)}`}
+                    title="Open the client's details in the intake form"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-body transition-colors hover:bg-canvas hover:text-heading"
+                  >
+                    <ClipboardText size={16} weight="duotone" aria-hidden />
+                    Intake form
+                  </a>
+                  <div ref={setPlanActionSlot} className="flex items-center" />
+                </div>
+              </div>
+              {hasPlan && (
+                <div className="relative -mx-6 -mb-5 mt-5 border-t border-border bg-canvas/60 px-4 py-3">
+                  <SlidingTabs
+                    tabs={WORKSPACE_VIEWS}
+                    active={workspaceView}
+                    onChange={selectWorkspaceView}
+                    className="flex flex-wrap gap-1.5"
+                    tabClassName={TAB}
+                    renderTab={(view, active) => {
+                      const [ViewIcon, tone, label] = WORKSPACE_VIEW_META[view];
+                      return (
+                        <>
+                          <IconTile icon={ViewIcon} tone={active ? tone : "muted"} size="sm" />
+                          {label}
+                        </>
+                      );
+                    }}
+                  />
+                </div>
+              )}
+            </section>
+
             <FinancialPlanPanel
               recordId={selectedId}
               disabled={loadingDetail}
@@ -1233,66 +1453,138 @@ export function ClientsDashboard() {
               onRetirementAgeChange={setRetirementAgeInput}
               makePlanBlockReason={makePlanBlockReason}
               currentInputSnapshot={currentInputSnapshot}
+              actionSlot={planActionSlot}
+              reviewHidden={hasPlan && workspaceView === "details"}
+              clientName={cd?.name}
+              onEditDetails={() => {
+                selectWorkspaceView("details");
+                selectTab("overview");
+              }}
             />
 
+            {/* ── Client details view: hidden (not unmounted) while the plan view is open ── */}
+            <div
+              className={cn("tab-panel-enter flex flex-col gap-5", !showDetails && "hidden")}
+              style={{ "--tab-shift": "14px" } as CSSProperties}
+            >
             {/* ── Net Worth + Portfolio row ── */}
-            <div className="flex gap-4 items-stretch">
+            <div className="flex flex-col gap-5 xl:flex-row xl:items-stretch">
+
+              {/* Net worth & cash flow */}
+              <section className="min-w-0 flex-1 rounded-2xl border border-border bg-surface p-6 shadow-elevation-sm">
+                <div className="flex flex-wrap items-end justify-between gap-6">
+                  <div>
+                    <Eyebrow>Net worth</Eyebrow>
+                    <p className={cn("figure-display mt-2 text-[2.25rem] font-medium! leading-none", netWorth >= 0 ? "text-navy-900 dark:text-white" : "text-red-600 dark:text-red-400")}>
+                      {inr(netWorth)}
+                    </p>
+                  </div>
+                  <div className="flex gap-8">
+                    <div>
+                      <p className="text-xs font-medium text-muted-foreground">Total assets</p>
+                      <p className="figure mt-1 text-lg font-semibold text-heading">{inr(totalAssets)}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-muted-foreground">Total investments</p>
+                      <p className="figure mt-1 text-lg font-semibold text-heading">{inr(totalInvestments)}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-muted-foreground">Total liabilities</p>
+                      <p className="figure mt-1 text-lg font-semibold text-red-600 dark:text-red-400">{inr(totalLiabilities)}</p>
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-5 flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
+                  <div className="h-full bg-gradient-to-r from-blue-700 via-blue-500 to-green-500" style={{ width: `${100 - liabilityShare}%` }} />
+                  <div className="h-full bg-red-400/80 dark:bg-red-500/70" style={{ width: `${liabilityShare}%` }} />
+                </div>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Liabilities are <span className="figure font-semibold text-body">{liabilityShare.toFixed(1)}%</span> of investments
+                </p>
+
+                <Eyebrow className="mb-3 mt-7">Monthly cash flow</Eyebrow>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <Metric label="Monthly salary" value={inr(salary)} />
+                  <Metric label="Other income" value={inr(otherInc)} />
+                  <Metric label="Monthly expenses" value={inr(expenses)} tone="negative" />
+                  <Metric label="Monthly surplus" value={inr(surplus)} tone={surplus >= 0 ? "positive" : "negative"} />
+                </div>
+
+                <Eyebrow className="mb-3 mt-6">Savings &amp; reserves</Eyebrow>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <Metric
+                    label="Savings rate"
+                    value={`${savingsRate.toFixed(1)}%`}
+                    tone={savingsRate >= 20 ? "positive" : savingsRate >= 10 ? "warning" : "negative"}
+                  >
+                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted" aria-hidden>
+                      <div
+                        className={cn("h-full rounded-full", savingsRate >= 20 ? "bg-green-500" : savingsRate >= 10 ? "bg-amber-500" : "bg-red-500")}
+                        style={{ width: `${Math.max(0, Math.min(100, savingsRate))}%` }}
+                      />
+                    </div>
+                  </Metric>
+                  <Metric label="Cash at bank" value={cashAmount(fs?.cash_at_bank)} />
+                  <Metric label="Investable cash" value={cashAmount(bankCash?.investable ?? fs?.lump_sum_available)} />
+                  <Metric label="Emergency fund" value={cashAmount(fs?.emergency_fund_maintained)} />
+                  <Metric label="Annual vacation" value={inr(fs?.annual_vacation_expenses)} />
+                </div>
+                {(detail?.client_data?.goal_warnings?.length || bankCash?.errors.length || bankCash?.warnings.length) ? (
+                  <div className="mt-4 space-y-1.5">
+                    {detail?.client_data?.goal_warnings?.map(message => (
+                      <p key={message} role="alert" className="text-xs text-amber-800 dark:text-amber-200">{message}</p>
+                    ))}
+                    {bankCash?.errors.map(message => <p key={message} role="alert" className="text-xs text-red-700 dark:text-red-300">{message}</p>)}
+                    {bankCash?.warnings.map(message => <p key={message} className="text-xs text-amber-800 dark:text-amber-200">{message}</p>)}
+                  </div>
+                ) : null}
+              </section>
 
               {/* Portfolio chart */}
-              <div className="flex w-64 shrink-0 flex-col items-center rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-700 dark:bg-gray-900">
-                <p className="mb-2 text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400">Portfolio Allocation</p>
-                <div className="mb-3 flex overflow-hidden rounded border border-gray-200 text-[11px] font-semibold dark:border-gray-600">
-                  <button onClick={() => setChartMode("detailed")} className={`px-3 py-1 ${chartMode === "detailed" ? "bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900" : "bg-white text-gray-500 dark:bg-gray-900 dark:text-gray-400"}`}>Detailed</button>
-                  <button onClick={() => setChartMode("liquid")}   className={`px-3 py-1 ${chartMode === "liquid"   ? "bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900" : "bg-white text-gray-500 dark:bg-gray-900 dark:text-gray-400"}`}>Liquid &amp; Fixed</button>
+              <section className="flex w-full shrink-0 flex-col rounded-2xl border border-border bg-surface p-6 shadow-elevation-sm xl:w-80">
+                <Eyebrow>Portfolio allocation</Eyebrow>
+                <SlidingTabs
+                  tabs={CHART_MODES}
+                  active={chartMode}
+                  onChange={setChartMode}
+                  className="mb-6 mt-4 grid grid-cols-2 rounded-lg bg-muted p-1 text-xs font-semibold"
+                  tabClassName="rounded-md px-3 py-1.5"
+                  indicatorClassName="rounded-md ring-0"
+                  renderTab={(mode) => (mode === "detailed" ? "Detailed" : "Liquid & Fixed")}
+                />
+                <div key={chartMode} className="tab-panel-enter" style={{ "--tab-shift": `${chartMode === "liquid" ? 10 : -10}px` } as CSSProperties}>
+                  <DonutChart slices={chartSlices} />
                 </div>
-                <DonutChart slices={chartSlices} />
-              </div>
-
-              {/* Net Worth snapshot */}
-              <div className="flex-1 rounded-xl border border-blue-100 bg-blue-50 p-4 dark:border-blue-900/50 dark:bg-blue-950/30">
-                <p className="mb-3 text-[10px] font-bold uppercase tracking-widest text-blue-700 dark:text-blue-300">Net Worth &amp; Financial Summary</p>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  <StatBox label="Total Assets" value={inr(totalAssets)} />
-                  <StatBox label="Total Liabilities"  value={inr(totalLiabilities)} color="text-red-600 dark:text-red-400" />
-                  <StatBox label="Net Worth" value={inr(netWorth)} color={netWorth >= 0 ? "text-green-700 dark:text-green-400" : "text-red-600 dark:text-red-400"} />
-                </div>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  <StatBox label="Monthly Salary"   value={inr(salary)} />
-                  <StatBox label="Other Income"     value={inr(otherInc)} />
-                  <StatBox label="Monthly Expenses" value={inr(expenses)} color="text-red-600 dark:text-red-400" />
-                </div>
-                <div className="grid grid-cols-3 gap-2 mb-2">
-                  <StatBox label="Cash at Bank" value={cashAmount(fs?.cash_at_bank)} />
-                  <StatBox label="Investable Cash" value={cashAmount(bankCash?.investable ?? fs?.lump_sum_available)} />
-                  <StatBox label="Emergency Fund" value={cashAmount(fs?.emergency_fund_maintained)} />
-                </div>
-                {detail?.client_data?.goal_warnings?.map(message => (
-                  <p key={message} role="alert" className="mb-2 text-xs text-amber-800 dark:text-amber-200">{message}</p>
-                ))}
-                {bankCash?.errors.map(message => <p key={message} role="alert" className="mb-2 text-xs text-red-700 dark:text-red-300">{message}</p>)}
-                {bankCash?.warnings.map(message => <p key={message} className="mb-2 text-xs text-amber-800 dark:text-amber-200">{message}</p>)}
-                <div className="grid grid-cols-2 gap-2 mb-2">
-                  <StatBox label="Total Investments" value={inr(totalInvestments)} />
-                  <StatBox label="Annual Vacation" value={inr(fs?.annual_vacation_expenses)} />
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <StatBox label="Monthly Surplus" value={inr(surplus)} color={surplus >= 0 ? "text-green-700 dark:text-green-400" : "text-red-600 dark:text-red-400"} />
-                  <StatBox label="Savings Rate" value={`${savingsRate.toFixed(1)}%`} color={savingsRate >= 20 ? "text-green-700 dark:text-green-400" : savingsRate >= 10 ? "text-orange-600 dark:text-orange-400" : "text-red-600 dark:text-red-400"} />
-                </div>
-              </div>
+              </section>
             </div>
 
             {/* ── Tabs ── */}
-            <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
-              <div className="flex border-b border-gray-200 px-4 pt-3 dark:border-gray-700">
-                {detailTabs.map(tab => (
-                  <button key={tab} onClick={() => setActiveTab(tab)} className={activeTab === tab ? ACTIVE_TAB : IDLE_TAB}>
-                    {tabLabel(tab)}
-                  </button>
-                ))}
+            <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-elevation-sm">
+              <div className="border-b border-border bg-canvas/60 px-4 py-3">
+                <SlidingTabs
+                  tabs={detailTabs}
+                  active={activeTab}
+                  onChange={selectTab}
+                  className="flex flex-wrap gap-1.5"
+                  tabClassName={TAB}
+                  renderTab={(tab, active) => {
+                    const [TabIcon, tone] = TAB_ICON[tab];
+                    return (
+                      <>
+                        <IconTile icon={TabIcon} tone={active ? tone : "muted"} size="sm" />
+                        {tabLabel(tab)}
+                      </>
+                    );
+                  }}
+                />
               </div>
 
-              <div className="p-5">
+              <div
+                key={activeTab}
+                role="tabpanel"
+                className="tab-panel-enter p-6"
+                style={{ "--tab-shift": `${tabDir * 14}px` } as CSSProperties}
+              >
 
                 {/* ── OVERVIEW TAB ── */}
                 {activeTab === "overview" && (
@@ -1303,10 +1595,44 @@ export function ClientsDashboard() {
                       Organization: cd?.organization_name, "Retirement Age": cd?.retirement_age,
                     }} />
 
+                    <SectionTitle icon={SlidersHorizontal} tone="blue">Plan inputs</SectionTitle>
+                    <div className="mb-4 rounded-xl border border-border bg-surface p-4">
+                      <div className="flex flex-wrap items-end gap-4">
+                        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+                          Desired monthly annuity (₹)
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={desiredMonthlyAnnuity}
+                            onChange={(e) => setDesiredMonthlyAnnuity(e.target.value)}
+                            placeholder="e.g. 50000"
+                            className={cn("w-48", PLAN_INPUT)}
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+                          Retirement age
+                          <input
+                            type="number"
+                            min={40}
+                            max={80}
+                            step={1}
+                            value={retirementAgeInput}
+                            onChange={(e) => setRetirementAgeInput(e.target.value)}
+                            placeholder="e.g. 60"
+                            className={cn("w-28", PLAN_INPUT)}
+                          />
+                        </label>
+                      </div>
+                      {makePlanBlockReason && (
+                        <p className="mt-3 flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                          <Info className="mt-px h-3.5 w-3.5 shrink-0" />
+                          {makePlanBlockReason}
+                        </p>
+                      )}
+                    </div>
+
                     <SectionLabel icon="🏦" text="Retirement Investments" />
-                    <p className="mb-2 text-xs text-gray-500 dark:text-gray-400">
-                      Edit rates inline (percent, e.g. 8.50), then Make plan — Airtable is not updated.
-                    </p>
                     <PlanChangeBanner
                       original={originalRates}
                       applied={displayedAppliedRates}
@@ -1487,7 +1813,13 @@ export function ClientsDashboard() {
                   <>
                     <SectionLabel icon="👶" text="Children" />
                     {kids.length === 0 ? <p className="text-xs italic text-gray-400 dark:text-gray-500">No children recorded.</p> : (
-                      <KvGrid items={Object.fromEntries(kids.map(k => [`${k.child_name} (${k.Gender})`, `DOB: ${k.child_dob || "—"}`]))} />
+                      <KvGrid items={Object.fromEntries(kids.map(k => {
+                        const kidAge = ageFromDob(k.child_dob);
+                        return [
+                          k.Gender ? `${k.child_name} (${k.Gender})` : k.child_name,
+                          `DOB: ${k.child_dob || "—"}${kidAge != null ? ` · Age ${kidAge}` : ""}`,
+                        ];
+                      }))} />
                     )}
 
                     {kids.some(k => k.investments?.some(i => i.type?.toUpperCase().includes("SUKANYA"))) && <>
@@ -1539,14 +1871,17 @@ export function ClientsDashboard() {
                     {liabilitiesToShow.length === 0 && <p className="text-xs italic text-gray-400 dark:text-gray-500">No liabilities recorded.</p>}
 
                     <SectionLabel icon="🎯" text="Financial Goals" />
-                    <DataTable rows={goals.length ? goals.map(g => ({
-                      Goal: g.goal_name, "Capital Required": inr(g.capital_required_today), "Target Year": String(g.target_year),
-                    })) : []} />
-                    {goals.length === 0 && <p className="text-xs italic text-gray-400 dark:text-gray-500">No financial goals recorded.</p>}
+                    <DataTable rows={[
+                      ...(retirementGoalRow ? [retirementGoalRow] : []),
+                      ...goals.map(g => ({
+                        Goal: g.goal_name, "Capital Required": inr(g.capital_required_today), "Target Year": String(g.target_year),
+                      })),
+                    ]} />
                   </>
                 )}
 
               </div>
+            </div>
             </div>
           </div>
         )}

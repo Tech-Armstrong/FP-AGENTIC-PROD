@@ -193,7 +193,7 @@ describe("EducationPlanningSection", () => {
     );
 
     const ugTable = document.querySelector(".ug-section table") as HTMLTableElement;
-    const select = within(ugTable).getByRole("combobox") as HTMLSelectElement;
+    const select = within(ugTable).getByRole("combobox", { name: "Destination" }) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "International" } });
 
     await waitFor(() => {
@@ -208,6 +208,47 @@ describe("EducationPlanningSection", () => {
       );
     });
     expect(onEducationSaved).toHaveBeenCalled();
+  });
+
+  it("stream dropdown defaults to the stored stream and PATCHes the stream field", async () => {
+    render(
+      <EducationPlanningSection
+        recordId="rec1"
+        onEducationSaved={noop}
+        blocks={[withPgPrePlan]}
+        targets={{}}
+        onTargetChange={noop}
+      />,
+    );
+
+    const ugTable = document.querySelector(".ug-section table") as HTMLTableElement;
+    const stream = within(ugTable).getByRole("combobox", { name: "Stream" }) as HTMLSelectElement;
+    expect(stream.value).toBe(withPgPrePlan.ug.stream);
+    fireEvent.change(stream, { target: { value: "B.Tech" } });
+
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/airtable/clients/rec1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ fields: { child_2_graduation_stream: "B.Tech" } }),
+        }),
+      );
+    });
+  });
+
+  it("stream dropdown starts empty when no stream is stored", () => {
+    render(
+      <EducationPlanningSection
+        recordId="rec1"
+        onEducationSaved={noop}
+        blocks={[{ ...withPgPrePlan, ug: { ...withPgPrePlan.ug, stream: null } }]}
+        targets={{}}
+        onTargetChange={noop}
+      />,
+    );
+    const ugTable = document.querySelector(".ug-section table") as HTMLTableElement;
+    expect((within(ugTable).getByRole("combobox", { name: "Stream" }) as HTMLSelectElement).value).toBe("");
   });
 
   it("shows error when destination PATCH fails", async () => {
@@ -231,7 +272,7 @@ describe("EducationPlanningSection", () => {
     );
 
     const ugTable = document.querySelector(".ug-section table") as HTMLTableElement;
-    const select = within(ugTable).getByRole("combobox") as HTMLSelectElement;
+    const select = within(ugTable).getByRole("combobox", { name: "Destination" }) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "International" } });
 
     expect(await screen.findByText("Airtable unavailable")).toBeInTheDocument();

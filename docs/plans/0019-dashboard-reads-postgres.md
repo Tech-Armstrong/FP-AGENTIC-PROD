@@ -1,16 +1,16 @@
-# Plan 0017 — Dashboard reads clients from Postgres (switchable)
+# Plan 0019 — Dashboard reads clients from Postgres (switchable)
 
 - **Status:** executed
-- **Branch / PR:** `0017-dashboard-reads-postgres`
+- **Branch / PR:** `0019-dashboard-reads-postgres`
 - **Owner:** Claude Code (planner)
 
 ## Goal
 Let the FastAPI backend (:8001) serve the client list, client detail, PATCH and
-Make plan from the Postgres store (plan 0016) instead of Airtable, selected by
+Make plan from the Postgres store (plan 0018) instead of Airtable, selected by
 an env var, with no change to the frontend or the planning workflow.
 
 ## Context & rationale
-- Plan 0016 built the schema (`backend/db/schema.sql`) and the importer.
+- Plan 0018 built the schema (`backend/db/schema.sql`) and the importer.
 - Airtable's API is over its monthly billing limit (2026-12-29), so the
   dashboard cannot load clients at all right now.
 - Lowest-risk switch: a Postgres store that **rebuilds the Airtable-shaped
@@ -19,7 +19,7 @@ an env var, with no change to the frontend or the planning workflow.
   checked mechanically (same mapper output for the same data).
 - Because the rebuild writes the flags (`is_ulips`, `is_car_loan`, ...) and the
   mapper's own FD spellings from the actual rows, the data the mapper used to
-  drop (plan 0016 findings) reaches the planner for Postgres clients.
+  drop (plan 0018 findings) reaches the planner for Postgres clients.
 - Known limits of the rebuild (the mapper's fixed slots): first 3 children,
   3 FDs, 2 home loans, 3 LIC policies, 2 ULIPs, 1 car / personal loan, 1 bond,
   1 spouse FD. Extra rows are logged, not shown. No client has more today.
@@ -65,7 +65,7 @@ an env var, with no change to the frontend or the planning workflow.
 ## Acceptance criteria & how to verify
 - `curl :8001/health` shows `"client_store": "postgres"`.
 - `/clients` lists the 21 imported clients; `/clients/{id}` returns the same
-  mapper output as the CSV row did, except the plan-0016 dropped-data cases.
+  mapper output as the CSV row did, except the plan-0018 dropped-data cases.
 - Dashboard shows the clients; editing a spouse field saves and reloads.
 - Existing backend tests still pass with `CLIENT_STORE` unset.
 
@@ -95,4 +95,9 @@ renaming the `/api/airtable/*` Next routes.
 - Checked in the browser: the dashboard lists the 21 clients and renders a
   client's summary from Postgres.
 - `psycopg[binary]==3.3.4` installed into `.venv` (already in
-  `backend/requirements.txt` from plan 0016).
+  `backend/requirements.txt` from plan 0018).
+
+## Renumbered
+Written as plan 0017; renumbered to 0019 when merging origin/main (see plan 0018).
+After the merge the store also writes the new stream PATCH fields
+(`child_N_graduation_stream`, `child_N_post_graduation_stream`, from commit 5924f3b).

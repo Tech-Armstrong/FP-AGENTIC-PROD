@@ -1,7 +1,7 @@
-# Plan 0016 — Import Airtable client records into the Postgres schema
+# Plan 0018 — Import Airtable client records into the Postgres schema
 
 - **Status:** executed
-- **Branch / PR:** `0016-airtable-to-postgres-import`
+- **Branch / PR:** `0018-airtable-to-postgres-import`
 - **Owner:** Claude Code (planner)
 
 ## Goal
@@ -98,3 +98,7 @@ the mapper bugs listed above.
 
 ## Docs to update
 None yet — no architecture change until the API reads from Postgres.
+
+## Renumbered
+Written as plan 0016; renumbered to 0018 when merging origin/main, which already had
+plans 0016 (header logo) and 0017 (brand palette).

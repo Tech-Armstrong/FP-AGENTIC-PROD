@@ -1,6 +1,6 @@
 # Postgres client store
 
-Replacement for the Airtable "Table 1" input sheet (plans 0016, 0017). Status: draft.
+Replacement for the Airtable "Table 1" input sheet (plans 0018, 0019). Status: draft.
 The API reads it when `CLIENT_STORE=postgres` is set (see step 4); otherwise it still
 reads Airtable.
 

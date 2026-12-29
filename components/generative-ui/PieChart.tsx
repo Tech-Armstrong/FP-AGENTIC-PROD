@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useTheme } from "next-themes";
 import { z } from "zod";
 import {
@@ -9,8 +9,11 @@ import {
   Pie,
   PieChart as RechartsPieChart,
   ResponsiveContainer,
+  Sector,
   Tooltip,
+  type TooltipProps,
 } from "recharts";
+import { ChartTooltipCard } from "@/components/ui/ChartTooltip";
 import { chartDatumSchema } from "./BarChart";
 import { formatChartValue, getChartPalette } from "@/lib/chartTools";
 import { ChartEmptyState } from "./ChartToolShell";
@@ -61,7 +64,39 @@ function renderPercentLabel(props: {
   );
 }
 
+type PieRow = { name: string; value: number; fill: string };
+
+/** Hovered slice: pushed out a little and given a soft halo ring. */
+function renderActiveSlice(props: {
+  cx?: number; cy?: number; innerRadius?: number; outerRadius?: number;
+  startAngle?: number; endAngle?: number; fill?: string;
+}) {
+  const { cx = 0, cy = 0, innerRadius = 0, outerRadius = 0, startAngle = 0, endAngle = 0, fill } = props;
+  return (
+    <g>
+      <Sector cx={cx} cy={cy} innerRadius={innerRadius} outerRadius={outerRadius + 4}
+        startAngle={startAngle} endAngle={endAngle} fill={fill} cornerRadius={3} />
+
+    </g>
+  );
+}
+
+function PieTooltip({ active, payload, total }: TooltipProps<number, string> & { total: number }) {
+  const row = active && payload?.length ? (payload[0].payload as PieRow) : null;
+  if (!row) return null;
+  return (
+    <ChartTooltipCard
+      key={row.name}
+      label={row.name}
+      value={formatChartValue(row.value)}
+      color={row.fill}
+      share={total > 0 ? row.value / total : null}
+    />
+  );
+}
+
 export function PieChart({ title, data }: PieChartComponentProps) {
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === "dark";
   const palette = getChartPalette(isDark);
@@ -71,8 +106,9 @@ export function PieChart({ title, data }: PieChartComponentProps) {
       (d) => d && typeof d.label === "string" && Number.isFinite(d.value) && d.value > 0,
     );
     if (!valid.length) return [];
-    return valid.map((d) => ({ name: d.label, value: d.value }));
-  }, [data]);
+    return valid.map((d, i): PieRow => ({ name: d.label, value: d.value, fill: palette[i % palette.length] }));
+  }, [data, palette]);
+  const total = rows.reduce((sum, r) => sum + r.value, 0);
 
   if (!rows.length) {
     return (
@@ -104,29 +140,34 @@ export function PieChart({ title, data }: PieChartComponentProps) {
               paddingAngle={2}
               label={renderPercentLabel}
               labelLine={false}
+              activeIndex={activeIdx ?? undefined}
+              activeShape={renderActiveSlice}
+              onMouseEnter={(_, i) => setActiveIdx(i)}
+              onMouseLeave={() => setActiveIdx(null)}
+              animationDuration={700}
+              animationEasing="ease-out"
             >
-              {rows.map((_, i) => (
-                <Cell key={`cell-${i}`} fill={palette[i % palette.length]} />
+              {rows.map((r, i) => (
+                <Cell
+                  key={`cell-${i}`}
+                  fill={r.fill}
+                  stroke="var(--surface)"
+                  strokeWidth={2}
+                  style={{
+                    cursor: "pointer",
+                    outline: "none",
+                    transition: "opacity 250ms ease",
+                    opacity: activeIdx == null || activeIdx === i ? 1 : 0.55,
+                  }}
+                />
               ))}
             </Pie>
             <Tooltip
-              formatter={(value: number, _name, item) => {
-                const payload = item?.payload as { name?: string } | undefined;
-                const total = rows.reduce((s, r) => s + r.value, 0);
-                const pct =
-                  total > 0 ? ((Number(value) / total) * 100).toFixed(1) : "0";
-                return [
-                  `${formatChartValue(Number(value))} (${pct}%)`,
-                  payload?.name ?? "",
-                ];
-              }}
-              contentStyle={{
-                backgroundColor: isDark ? "#1a2029" : "#ffffff",
-                border: `1px solid ${isDark ? "#2d3748" : "#e4e9ef"}`,
-                borderRadius: "8px",
-                fontSize: "12px",
-                color: isDark ? "#cbd5e1" : "#334155",
-              }}
+              content={<PieTooltip total={total} />}
+              cursor={false}
+              animationDuration={180}
+              animationEasing="ease-out"
+              wrapperStyle={{ outline: "none", zIndex: 30 }}
             />
             <Legend
               layout="horizontal"
@@ -135,7 +176,7 @@ export function PieChart({ title, data }: PieChartComponentProps) {
               iconType="circle"
               iconSize={8}
               formatter={(value) => (
-                <span style={{ color: isDark ? "#94a3b8" : "#64748b", fontSize: "0.75rem" }}>
+                <span style={{ color: isDark ? "#9ba1b4" : "#6c7289", fontSize: "0.75rem" }}>
                   {value}
                 </span>
               )}

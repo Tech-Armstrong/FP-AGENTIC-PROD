@@ -68,3 +68,27 @@ def generate_ppt_v2(req: PptV2Request) -> Response:
                                  f"fallback={len(reasons) - protected}; protected={protected}",
         },
     )
+
+
+class DeckPreviewRequest(BaseModel):
+    workflow_state: dict
+
+
+@router.post("/financial-plan/deck-preview")
+def get_deck_preview(req: DeckPreviewRequest) -> dict:
+    """Figures of the deck's first five slides, for the dashboard's plan review."""
+    if not req.workflow_state:
+        raise HTTPException(status_code=400, detail="workflow_state is required")
+    try:
+        # Imported here: the renderer package needs lxml, and a missing package must
+        # not take the PPT route above down with it.
+        from .preview import deck_preview
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Plan overview unavailable: {exc}. Install backend/requirements.txt in the API's Python.",
+        ) from exc
+    try:
+        return deck_preview(req.workflow_state)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

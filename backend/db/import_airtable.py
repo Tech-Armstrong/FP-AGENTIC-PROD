@@ -33,8 +33,11 @@ DERIVED_FIELDS = frozenset({
     "is_kids", "no_fd", "is_bonds", "no_home_loan", "is_car_loan", "is_personal_loan",
     "no_lic_policies", "is_ulips", "is_spouse_investment", "No of companies", "Is_esop(s)",
     "other_financial_goals",
+    # Intake form (/intake) helper answers that steer the form; the mapper ignores them too.
+    "has_kids", "marital_status", "has_home_loan", "has_fd", "has_lic", "has_life_cover",
+    "no_ulips", "property_kinds",
 })
-DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"),)
+DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"), re.compile(r"child_\d+_(?:has_ssy|plan_pg)"))
 
 
 # ── Value parsing ────────────────────────────────────────────────────────────

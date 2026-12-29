@@ -54,6 +54,12 @@ export function useDashboardSidebar() {
     localStorage.setItem(STORAGE_KEY, "false");
   }, [isMobile]);
 
+  /** Collapse for now (e.g. a plan just opened); the saved preference is left alone. */
+  const collapseSidebar = useCallback(() => {
+    setMobileOpen(false);
+    setCollapsed(true);
+  }, []);
+
   const railCollapsed = isMobile ? !mobileOpen : collapsed;
 
   return {
@@ -65,5 +71,6 @@ export function useDashboardSidebar() {
     toggleCollapsed,
     closeMobile,
     expandSidebar,
+    collapseSidebar,
   };
 }

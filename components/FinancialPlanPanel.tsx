@@ -1,18 +1,29 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import {
-  Activity,
-  ArrowRightLeft,
-  Banknote,
-  Heart,
-  Landmark,
+  ArrowsLeftRight,
+  Bank,
+  DownloadSimple,
+  Flag,
+  Money,
   PiggyBank,
-  Shield,
-  Download,
-  Sparkles,
-  Target,
-} from "lucide-react";
+  ShieldCheck,
+  Sparkle,
+  Check,
+  CheckCircle,
+  PencilSimpleLine,
+  WarningCircle,
+  X,
+  Info,
+  HandCoins,
+  ListNumbers,
+  type Icon as PhosphorIcon,
+} from "@phosphor-icons/react";
+import { SectionTitle } from "./ui/SectionHeading";
+import { SlidingTabs } from "./ui/SlidingTabs";
+import { BTN_PRIMARY, BTN_SECONDARY, ModalEyebrow, ModalShell } from "./ui/Modal";
 import { cn } from "@/lib/utils";
 import type { EducationChildBlock } from "@/lib/educationPlanningView";
 import {
@@ -20,6 +31,9 @@ import {
   type PlanInputSnapshot,
 } from "@/lib/planInputValidation";
 import { SsyTrackerSection, type SsySummaryEntry } from "./SsyTrackerSection";
+import { PlanDeckSections, type DeckPreview } from "./PlanDeckOverview";
+import { PLAN_GROUPS } from "./DeckSlides";
+import { NavSection, SectionNavigator } from "./ui/SectionNavigator";
 import { GoalOrderDialog, type GoalOrderItem } from "./GoalOrderDialog";
 import { PieChart } from "./generative-ui/PieChart";
 
@@ -464,17 +478,10 @@ function ReviewSectionTitle({
   icon: Icon,
   children,
 }: {
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  icon: PhosphorIcon;
   children: React.ReactNode;
 }) {
-  return (
-    <div className="mb-3.5 flex items-center gap-2 border-b-2 border-sky-200 pb-1.5 text-[0.82rem] font-bold uppercase tracking-[0.07em] text-[#2b6cb0] dark:border-sky-800 dark:text-sky-300">
-      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900">
-        <Icon className="h-3 w-3" strokeWidth={2.5} />
-      </span>
-      {children}
-    </div>
-  );
+  return <SectionTitle icon={Icon}>{children}</SectionTitle>;
 }
 
 function KvGrid({
@@ -682,6 +689,115 @@ function FundingTable({ rows }: { rows: FundedFromRow[] }) {
   );
 }
 
+/** Notice at the bottom of the screen (PPT progress, plan cancelled, errors), off the plan page. */
+function PlanToast({
+  msg,
+  detail,
+  type,
+  busy = false,
+  onClose,
+}: {
+  msg: string;
+  detail?: string;
+  type: "info" | "success" | "error";
+  /** Work in progress: shows a spinner and stays until the next message replaces it. */
+  busy?: boolean;
+  onClose: () => void;
+}) {
+  React.useEffect(() => {
+    if (type === "error" || busy) return; // errors and work in progress stay
+    const id = window.setTimeout(onClose, type === "success" ? 5000 : 8000);
+    return () => window.clearTimeout(id);
+  }, [msg, type, busy, onClose]);
+  const ToneIcon = type === "success" ? CheckCircle : type === "error" ? WarningCircle : Info;
+  return (
+    <div className="pointer-events-none fixed inset-x-4 bottom-8 z-[90] flex justify-center">
+      <div
+        key={msg}
+        role={type === "error" ? "alert" : "status"}
+        className="chart-tip-enter pointer-events-auto flex w-full max-w-md items-center gap-3.5 rounded-2xl border border-border bg-surface py-3.5 pl-4 pr-3 shadow-[0_18px_40px_-16px_rgba(11,14,30,0.35)] dark:shadow-[0_18px_40px_-16px_rgba(0,0,0,0.7)]"
+      >
+        <span
+          className={cn(
+            "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset",
+            type === "success" && "bg-green-50 text-green-600 ring-green-100 dark:bg-green-950/50 dark:text-green-300 dark:ring-green-900",
+            type === "error" && "bg-red-50 text-red-600 ring-red-100 dark:bg-red-950/50 dark:text-red-300 dark:ring-red-900",
+            type === "info" && "bg-blue-50 text-blue-700 ring-blue-100 dark:bg-blue-950/50 dark:text-blue-300 dark:ring-blue-900",
+          )}
+          aria-hidden
+        >
+          {busy ? (
+            <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-200 border-t-blue-700 dark:border-blue-900 dark:border-t-blue-300" />
+          ) : (
+            <ToneIcon size={22} weight="duotone" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[0.95rem] font-semibold leading-snug text-heading">{msg}</p>
+          {detail ? <p className="mt-0.5 truncate text-[13px] leading-snug text-muted-foreground">{detail}</p> : null}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Dismiss"
+          className="shrink-0 rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-canvas hover:text-heading"
+        >
+          <X size={16} weight="bold" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PlanReadyDialog({
+  label,
+  onViewPlan,
+  onEditDetails,
+}: {
+  label: string;
+  onViewPlan: () => void;
+  onEditDetails?: () => void;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onViewPlan();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onViewPlan]);
+
+  return (
+    <ModalShell labelledBy="plan-ready-title" className="max-w-[460px]">
+      <div className="px-7 pb-6 pt-8">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-green-50 text-green-700 ring-1 ring-inset ring-green-100 dark:bg-green-950/40 dark:text-green-300 dark:ring-green-900">
+          <CheckCircle size={22} weight="duotone" />
+        </span>
+        <div className="mt-4">
+          <ModalEyebrow>Financial plan</ModalEyebrow>
+        </div>
+        <h2 id="plan-ready-title" className="mt-1 font-display text-lg font-semibold tracking-[-0.015em] text-heading">
+          {label} is ready
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-body">
+          Review the plan and download the deck. To try different numbers, edit the client details
+          and make a new version; this one stays available.
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border bg-canvas/50 px-7 py-4">
+        {onEditDetails ? (
+          <button type="button" onClick={onEditDetails} className={BTN_SECONDARY}>
+            <PencilSimpleLine size={16} weight="duotone" />
+            Edit client details
+          </button>
+        ) : null}
+        <button type="button" onClick={onViewPlan} className={BTN_PRIMARY} autoFocus>
+          View plan
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
 function PlanWarningOverlay({
   title,
   message,
@@ -692,89 +808,114 @@ function PlanWarningOverlay({
   onClose: () => void;
 }) {
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="plan-warning-title"
-    >
-      <div className="mx-4 w-full max-w-[460px] rounded-2xl bg-white px-10 py-10 text-center shadow-2xl dark:bg-gray-900">
-        <h2
-          id="plan-warning-title"
-          className="mb-4 text-lg font-bold text-slate-900 dark:text-slate-100"
-        >
+    <ModalShell labelledBy="plan-warning-title" className="max-w-[460px]">
+      <div className="px-7 pb-6 pt-8">
+        <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-inset ring-amber-100 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-900">
+          <WarningCircle size={22} weight="duotone" />
+        </span>
+        <h2 id="plan-warning-title" className="mt-4 font-display text-lg font-semibold tracking-[-0.015em] text-heading">
           {title}
         </h2>
-        <p className="mb-6 text-[0.9rem] text-slate-600 dark:text-slate-300">
-          {message}
-        </p>
-        <button
-          type="button"
-          onClick={onClose}
-          className="inline-flex items-center justify-center rounded-lg bg-[#2b6cb0] px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-[#2c5282]"
-        >
+        <p className="mt-2 text-sm leading-relaxed text-body">{message}</p>
+      </div>
+      <div className="flex justify-end px-7 pb-6">
+        <button type="button" onClick={onClose} className={BTN_PRIMARY}>
           OK
         </button>
       </div>
-    </div>
+    </ModalShell>
   );
 }
 
 function PlanGeneratingOverlay({ activeStep }: { activeStep: number }) {
   const pct = Math.min(100, Math.round(((activeStep + 1) / STEPS.length) * 82));
+  const stepNo = Math.min(activeStep + 1, STEPS.length);
 
   return (
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/80 backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="plan-overlay-title"
-    >
-      <div className="mx-4 w-full max-w-[460px] rounded-2xl bg-white px-10 py-10 text-center shadow-2xl dark:bg-gray-900">
-        <div
-          className="mx-auto mb-5 h-14 w-14 animate-spin rounded-full border-[5px] border-slate-200 border-t-[#1a365d] dark:border-slate-700 dark:border-t-sky-400"
-          aria-hidden
-        />
-        <h2
-          id="plan-overlay-title"
-          className="mb-1.5 text-lg font-bold text-slate-900 dark:text-slate-100"
-        >
-          Generating Financial Plan
-        </h2>
-        <p className="mb-6 text-[0.83rem] text-slate-500 dark:text-slate-400">
-          Running AI workflow… this may take 1–3 minutes.
-        </p>
-        <div className="mb-5 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-          <div
-            className="h-full rounded-full bg-[#1a365d] transition-[width] duration-1000 ease-out dark:bg-sky-500"
-            style={{ width: `${pct}%` }}
-          />
+    <ModalShell labelledBy="plan-overlay-title" className="max-w-[500px]">
+      <div className="px-7 pb-5 pt-8">
+        <div className="flex items-start gap-4">
+          {/* Brand loader: the mark inside a turning palette ring. */}
+          <span className="relative inline-flex h-11 w-11 shrink-0 items-center justify-center" aria-hidden>
+            <span className="absolute inset-0 rounded-full border-2 border-ink-100 dark:border-raised" />
+            <span className="absolute inset-0 animate-spin rounded-full border-2 border-transparent border-t-blue-600 [animation-duration:1.1s] dark:border-t-blue-400" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/armstrong-mark.svg" alt="" className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <ModalEyebrow>Financial plan</ModalEyebrow>
+            <h2 id="plan-overlay-title" className="mt-1 font-display text-lg font-semibold tracking-[-0.015em] text-heading">
+              Generating financial plan
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">This usually takes 1–3 minutes.</p>
+          </div>
         </div>
-        <div className="space-y-1 text-left text-[0.82rem]">
-          {STEPS.map((label, i) => (
+
+        <div className="mt-6">
+          <div className="mb-2 flex items-center justify-between text-xs font-medium">
+            <span className="text-muted-foreground">
+              Step <span className="figure text-heading">{stepNo}</span> of {STEPS.length}
+            </span>
+            <span className="figure text-heading">{pct}%</span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-ink-100 dark:bg-raised">
             <div
-              key={label}
-              className={cn(
-                "flex items-center gap-2.5 py-1 transition-colors",
-                i < activeStep && "font-medium text-emerald-700 dark:text-emerald-400",
-                i === activeStep && "font-semibold text-slate-900 dark:text-slate-100",
-                i > activeStep && "text-slate-400 dark:text-slate-500",
-              )}
-            >
-              <span
-                className={cn(
-                  "h-2 w-2 shrink-0 rounded-full",
-                  i < activeStep && "bg-emerald-500",
-                  i === activeStep && "bg-[#1a365d] shadow-[0_0_0_3px_rgba(26,54,93,0.2)]",
-                  i > activeStep && "bg-slate-200 dark:bg-slate-600",
-                )}
-              />
-              {label}
-            </div>
-          ))}
+              className="progress-sheen relative h-full overflow-hidden rounded-full bg-blue-600 transition-[width] duration-1000 ease-out dark:bg-blue-400"
+              style={{ width: `${pct}%` }}
+            />
+          </div>
         </div>
       </div>
-    </div>
+
+      <ol className="px-5 pb-6">
+        {STEPS.map((label, i) => {
+          const done = i < activeStep;
+          const active = i === activeStep;
+          return (
+            <li
+              key={label}
+              className={cn(
+                "relative flex items-center gap-3 rounded-lg px-2 py-1.5 text-sm transition-colors duration-300",
+              )}
+            >
+              {i < STEPS.length - 1 && (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute left-[17px] top-[26px] h-[calc(100%-14px)] w-px",
+                    done ? "bg-green-200 dark:bg-green-900" : "bg-border/70",
+                  )}
+                />
+              )}
+              <span className="relative z-[1] inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+                {done ? (
+                  <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-green-50 text-green-700 ring-1 ring-green-200 dark:bg-green-950/60 dark:text-green-300 dark:ring-green-900">
+                    <Check size={10} weight="bold" />
+                  </span>
+                ) : active ? (
+                  <span className="relative inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-surface ring-1 ring-blue-300 dark:ring-blue-700">
+                    <span className="absolute h-1.5 w-1.5 animate-ping rounded-full bg-blue-400/50" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+                  </span>
+                ) : (
+                  <span className="h-[18px] w-[18px] rounded-full bg-surface ring-1 ring-border" />
+                )}
+              </span>
+              <span
+                className={cn(
+                  "flex-1",
+                  done && "text-muted-foreground",
+                  active && "font-medium text-heading",
+                  !done && !active && "text-muted-foreground",
+                )}
+              >
+                {label}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </ModalShell>
   );
 }
 
@@ -795,6 +936,10 @@ export function FinancialPlanPanel({
   onRetirementAgeChange,
   makePlanBlockReason,
   currentInputSnapshot,
+  actionSlot,
+  reviewHidden = false,
+  onEditDetails,
+  clientName,
 }: {
   recordId: string | null;
   disabled?: boolean;
@@ -819,6 +964,19 @@ export function FinancialPlanPanel({
   onRetirementAgeChange: (value: string) => void;
   makePlanBlockReason?: string | null;
   currentInputSnapshot: PlanInputSnapshot;
+  /**
+   * Where to render the Make plan button. Omitted: the panel shows its own header with the
+   * plan inputs and the button. Given (an element, or null until it mounts): the button is
+   * portalled there, the inputs are rendered by the caller, and the panel only appears once
+   * it has a status or a plan to show.
+   */
+  actionSlot?: HTMLElement | null;
+  /** Hide the plan review card (the advisor is editing inputs); dialogs still show. */
+  reviewHidden?: boolean;
+  /** Switch the workspace to the client details so the advisor can change inputs. */
+  onEditDetails?: () => void;
+  /** Shown in notices, e.g. "PPT downloaded for Arvind". */
+  clientName?: string | null;
 }) {
   const [loading, setLoading] = React.useState(false);
   const [pptLoading, setPptLoading] = React.useState(false);
@@ -836,14 +994,23 @@ export function FinancialPlanPanel({
     inputSnapshot: PlanInputSnapshot;
   } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  // Deck slides 1-5 per plan version, fetched once from the version's workflow_state.
+  const [previews, setPreviews] = React.useState<
+    Record<string, { data: DeckPreview | null; error: string | null; loading: boolean }>
+  >({});
+  // Label of a plan that just finished; shows the "plan ready" dialog.
+  const [readyPlanLabel, setReadyPlanLabel] = React.useState<string | null>(null);
   const [status, setStatus] = React.useState<{
     msg: string;
     type: "info" | "success" | "error";
+    detail?: string;
+    busy?: boolean;
   } | null>(null);
 
   React.useEffect(() => {
     setError(null);
     setStatus(null);
+    setReadyPlanLabel(null);
   }, [recordId]);
 
   React.useEffect(() => {
@@ -919,19 +1086,20 @@ export function FinancialPlanPanel({
     inputSnapshot: PlanInputSnapshot,
   ) => {
     if (data.summary) {
+      const label = nextPlanTabLabel(planTabs.length);
       onPlanComplete({
         overrides: runOverrides,
         appliedRates: resolveAppliedRates(originalRates, runOverrides),
         inputSnapshot,
         summary: data.summary,
         workflowState: data.workflow_state,
-        label: nextPlanTabLabel(planTabs.length),
+        label,
       });
+      setStatus(null);
+      setReadyPlanLabel(label);
+      return;
     }
-    setStatus({
-      msg: "Plan ready — review below.",
-      type: "success",
-    });
+    setStatus({ msg: "The plan finished but returned no summary.", type: "error" });
   };
 
   const runPlan = async (educationTargetsPayload?: EducationTargetPayload[]) => {
@@ -1030,12 +1198,38 @@ export function FinancialPlanPanel({
   const activeTab = planTabs.find((tab) => tab.id === activeTabId);
   const s = activeTab?.summary;
   const activeWorkflowState = activeTab?.workflowState;
+  const activePreview = activeTab ? previews[activeTab.id] : undefined;
 
+  React.useEffect(() => {
+    if (!activeTab?.workflowState || previews[activeTab.id]) return;
+    const id = activeTab.id;
+    setPreviews((prev) => ({ ...prev, [id]: { data: null, error: null, loading: true } }));
+    fetch("/api/financial-plan/deck-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow_state: activeTab.workflowState }),
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Request failed");
+        setPreviews((prev) => ({ ...prev, [id]: { data: data as DeckPreview, error: null, loading: false } }));
+      })
+      .catch((e: Error) => {
+        setPreviews((prev) => ({ ...prev, [id]: { data: null, error: e.message, loading: false } }));
+      });
+  }, [activeTab, previews]);
+
+  const forClient = clientName?.trim().replace(/^(mr|mrs|ms|dr)\.?\s+/i, "") || "this client";
   const downloadPpt = async () => {
     if (!activeWorkflowState) return;
     setPptLoading(true);
     setError(null);
-    setStatus({ msg: "Generating PowerPoint…", type: "info" });
+    setStatus({
+      msg: `Generating PPT for ${forClient}…`,
+      detail: "Building the deck. This can take a minute.",
+      type: "info",
+      busy: true,
+    });
     try {
       const res = await fetch("/api/financial-plan/ppt", {
         method: "POST",
@@ -1064,35 +1258,53 @@ export function FinancialPlanPanel({
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setStatus({ msg: "PowerPoint downloaded.", type: "success" });
+      setStatus({
+        msg: `PPT downloaded for ${forClient}`,
+        detail: `Saved as ${filename}`,
+        type: "success",
+      });
     } catch (e) {
       const msg = (e as Error).message;
       setError(msg);
-      setStatus({ msg, type: "error" });
+      setStatus({ msg: `PPT for ${forClient} failed`, detail: msg, type: "error" });
     } finally {
       setPptLoading(false);
     }
   };
 
-  const sb = s?.spending_behavior;
-  const savingPct =
-    sb && typeof sb.saving_ratio === "number"
-      ? sb.saving_ratio * 100
-      : null;
-  const expensePct =
-    sb && typeof sb.expense_ratio === "number"
-      ? sb.expense_ratio * 100
-      : null;
-  const redFlag = Boolean(sb?.red_flag);
-  const liqFlag = String(s?.liquidity_flag ?? "");
-  const flex = String(s?.flexibility ?? "");
-  const liqOk = liqFlag.toLowerCase().includes("ok");
-  const flexOk =
-    flex.toLowerCase().includes("medium") ||
-    flex.toLowerCase().includes("high");
+  const makePlanButton = (
+    <button
+      type="button"
+      onClick={onMakePlanClick}
+      disabled={disabled || loading || Boolean(goalOrder) || !recordId || Boolean(makePlanBlockReason)}
+      title={makePlanBlockReason ?? undefined}
+      className={cn(
+        "group inline-flex shrink-0 items-center gap-2 rounded-xl px-6 py-3 text-sm font-semibold text-white transition-all duration-200",
+        "bg-gradient-to-r from-navy-900 to-blue-700 shadow-[0_8px_20px_-8px_rgba(4,102,150,0.55)] hover:-translate-y-px hover:shadow-[0_12px_24px_-8px_rgba(4,102,150,0.6)]",
+        "dark:from-blue-700 dark:to-blue-500",
+        "disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none",
+      )}
+    >
+      {loading ? (
+        <>
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+          Generating…
+        </>
+      ) : (
+        <>
+          <Sparkle className="h-4 w-4" />
+          Make plan
+        </>
+      )}
+    </button>
+  );
+  const slotted = actionSlot !== undefined;
+  const closeReadyDialog = React.useCallback(() => setReadyPlanLabel(null), []);
+  const closeToast = React.useCallback(() => setStatus(null), []);
 
   return (
     <>
+      {slotted && actionSlot ? createPortal(makePlanButton, actionSlot) : null}
       {loading ? <PlanGeneratingOverlay activeStep={overlayStep} /> : null}
       {goalOrder && !loading ? (
         <GoalOrderDialog
@@ -1100,6 +1312,23 @@ export function FinancialPlanPanel({
           note={goalOrder.note}
           onConfirm={confirmGoalOrder}
           onCancel={cancelGoalOrder}
+        />
+      ) : null}
+      {status && !loading && !goalOrder ? (
+        <PlanToast msg={status.msg} detail={status.detail} type={status.type} busy={status.busy} onClose={closeToast} />
+      ) : null}
+      {readyPlanLabel && !loading ? (
+        <PlanReadyDialog
+          label={readyPlanLabel}
+          onViewPlan={closeReadyDialog}
+          onEditDetails={
+            onEditDetails
+              ? () => {
+                  setReadyPlanLabel(null);
+                  onEditDetails();
+                }
+              : undefined
+          }
         />
       ) : null}
       {warningOverlay ? (
@@ -1110,17 +1339,22 @@ export function FinancialPlanPanel({
         />
       ) : null}
 
-      <div className="mb-6 overflow-hidden rounded-xl border border-slate-200 bg-[#f0f4f8] shadow-sm dark:border-slate-700 dark:bg-slate-900/50">
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-[#1a365d] bg-white px-5 py-4 shadow-sm dark:border-sky-800 dark:bg-slate-900">
+      <div
+        className={cn("tab-panel-enter overflow-hidden rounded-2xl border border-border bg-surface shadow-elevation-sm", slotted && "has-[>div:empty]:hidden", reviewHidden && "hidden")}
+        style={{ "--tab-shift": "-14px" } as React.CSSProperties}
+      >
+        {!slotted && (
+        <div className="relative flex flex-wrap items-end justify-between gap-5 border-b border-border px-6 py-5">
+          <div aria-hidden className="absolute inset-x-0 top-0 h-[3px] bg-gradient-to-r from-navy-900 via-blue-600 to-green-500" />
           <div className="min-w-0 flex-1">
-            <p className="text-[0.72rem] font-bold uppercase tracking-widest text-[#1a365d] dark:text-sky-300">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-blue-700 dark:text-blue-300">
               Financial Plan Generator
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Research that empowers · Armstrong workflow
+            <p className="mt-1 font-display text-[1.35rem] font-semibold leading-snug tracking-[-0.02em] text-heading">
+              Build a goal-based plan for this client
             </p>
-            <div className="mt-3 flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1 text-[0.72rem] font-medium text-slate-600 dark:text-slate-400">
+            <div className="mt-4 flex flex-wrap items-end gap-4">
+              <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
                 Desired monthly annuity (₹)
                 <input
                   type="number"
@@ -1129,10 +1363,10 @@ export function FinancialPlanPanel({
                   value={desiredMonthlyAnnuity}
                   onChange={(e) => onDesiredMonthlyAnnuityChange(e.target.value)}
                   placeholder="e.g. 50000"
-                  className="w-40 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                  className="figure w-44 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-heading shadow-[inset_0_1px_1px_rgba(11,14,30,0.04)] transition placeholder:text-muted-foreground/70 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10"
                 />
               </label>
-              <label className="flex flex-col gap-1 text-[0.72rem] font-medium text-slate-600 dark:text-slate-400">
+              <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
                 Retirement age
                 <input
                   type="number"
@@ -1142,81 +1376,45 @@ export function FinancialPlanPanel({
                   value={retirementAge}
                   onChange={(e) => onRetirementAgeChange(e.target.value)}
                   placeholder="e.g. 60"
-                  className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
+                  className="figure w-28 rounded-lg border border-border bg-surface px-3 py-2 text-sm font-medium text-heading shadow-[inset_0_1px_1px_rgba(11,14,30,0.04)] transition placeholder:text-muted-foreground/70 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10"
                 />
               </label>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onMakePlanClick}
-            disabled={disabled || loading || Boolean(goalOrder) || !recordId || Boolean(makePlanBlockReason)}
-            title={makePlanBlockReason ?? undefined}
-            className={cn(
-              "inline-flex shrink-0 items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white transition",
-              "bg-[#2b6cb0] hover:bg-[#2c5282] disabled:cursor-not-allowed disabled:opacity-50",
-            )}
-          >
-            {loading ? (
-              <>
-                <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
-                Generating…
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-4 w-4" />
-                Make plan
-              </>
-            )}
-          </button>
+          {makePlanButton}
         </div>
+        )}
 
-        <div className="p-5 sm:p-6">
-          {status ? (
-            <div
-              className={cn(
-                "mb-4 rounded-lg px-4 py-3 text-sm font-medium",
-                status.type === "info" && "bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200",
-                status.type === "success" && "bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200",
-                status.type === "error" && "bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-300",
-              )}
-            >
-              {status.msg}
-            </div>
-          ) : null}
-
-          {error && status?.type !== "error" ? (
-            <div className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-300">
-              {error}
-            </div>
-          ) : null}
-
+        <div className={cn("p-5 sm:p-6 empty:hidden", !slotted && "bg-canvas/40")}>
           {planTabs.length > 0 ? (
-            <div className="mb-4 flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-700">
-              {planTabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => onActiveTabChange(tab.id)}
-                  className={cn(
-                    "rounded-lg px-3 py-1.5 text-xs font-semibold transition",
-                    tab.id === activeTabId
-                      ? "bg-[#1a365d] text-white dark:bg-sky-700"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700",
-                  )}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              tabs={planTabs.map((tab) => tab.id)}
+              active={activeTabId ?? planTabs[0].id}
+              onChange={onActiveTabChange}
+              className="mb-4 inline-flex flex-wrap gap-1 rounded-xl bg-muted p-1"
+              tabClassName="rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+              indicatorClassName="rounded-lg ring-0"
+              renderTab={(id) => planTabs.find((tab) => tab.id === id)?.label}
+            />
           ) : null}
 
           {s ? (
-            <div className="rounded-xl border border-slate-200/80 bg-white px-6 py-7 shadow-sm dark:border-slate-700 dark:bg-slate-900">
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-base font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+            <div key={activeTabId ?? "plan"} className="tab-panel-enter rounded-2xl border border-border bg-surface px-6 py-7 shadow-elevation-sm">
+              <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-display text-2xl font-semibold tracking-[-0.02em] text-heading">
                   Plan review
                 </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                {onEditDetails ? (
+                  <button
+                    type="button"
+                    onClick={onEditDetails}
+                    className="inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold text-body transition-colors hover:bg-canvas hover:text-heading"
+                  >
+                    <PencilSimpleLine size={16} weight="duotone" />
+                    Edit client details
+                  </button>
+                ) : null}
                 {activeWorkflowState ? (
                   <button
                     type="button"
@@ -1233,145 +1431,39 @@ export function FinancialPlanPanel({
                       </>
                     ) : (
                       <>
-                        <Download className="h-4 w-4" />
+                        <DownloadSimple className="h-4 w-4" />
                         Download PPT
                       </>
                     )}
                   </button>
                 ) : null}
+                </div>
               </div>
 
               <CashflowWarning summary={s} />
 
-              {/* Financial health */}
-              <div className="mb-7">
-                <ReviewSectionTitle icon={Heart}>Financial health</ReviewSectionTitle>
-                {redFlag ? (
-                  <div className="mb-3.5 border-l-4 border-amber-500 bg-amber-50 py-2.5 pl-3.5 pr-3 text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
-                    <p className="mb-1 text-[0.78rem] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-300">
-                      Spending ratio alert
-                    </p>
-                    <p className="text-[0.85rem] leading-relaxed">
-                      Spending ratio exceeds recommended threshold. Consider
-                      reviewing discretionary expenses.
-                    </p>
-                  </div>
-                ) : null}
-                <KvGrid
-                  items={[
-                    {
-                      label: "Savings rate",
-                      value: (
-                        <span
-                          className={cn(
-                            savingPct != null &&
-                              savingPct >= 20 &&
-                              "text-emerald-700 dark:text-emerald-400",
-                            savingPct != null &&
-                              savingPct < 20 &&
-                              savingPct >= 10 &&
-                              "text-orange-700 dark:text-orange-400",
-                            savingPct != null &&
-                              savingPct < 10 &&
-                              "text-red-700 dark:text-red-400",
-                          )}
-                        >
-                          {savingPct != null ? `${savingPct.toFixed(1)}%` : "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Expense ratio",
-                      value: (
-                        <span
-                          className={cn(
-                            expensePct != null &&
-                              expensePct <= 60 &&
-                              "text-emerald-700 dark:text-emerald-400",
-                            expensePct != null &&
-                              expensePct > 60 &&
-                              expensePct <= 70 &&
-                              "text-orange-700 dark:text-orange-400",
-                            expensePct != null &&
-                              expensePct > 70 &&
-                              "text-red-700 dark:text-red-400",
-                          )}
-                        >
-                          {expensePct != null ? `${expensePct.toFixed(1)}%` : "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Liquidity",
-                      value: (
-                        <span
-                          className={cn(
-                            "inline-block rounded px-2 py-0.5 text-[0.8rem] font-semibold",
-                            liqOk
-                              ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
-                              : "border border-orange-300 bg-orange-50 text-orange-800 dark:border-orange-700 dark:bg-orange-950/50 dark:text-orange-200",
-                          )}
-                        >
-                          {liqFlag || "—"}
-                        </span>
-                      ),
-                    },
-                    {
-                      label: "Flexibility",
-                      value: (
-                        <span
-                          className={cn(
-                            "inline-block rounded px-2 py-0.5 text-[0.8rem] font-semibold",
-                            flexOk
-                              ? "border border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200"
-                              : "border border-orange-300 bg-orange-50 text-orange-800 dark:border-orange-700 dark:bg-orange-950/50 dark:text-orange-200",
-                          )}
-                        >
-                          {flex || "—"}
-                        </span>
-                      ),
-                    },
-                  ]}
-                />
-              </div>
+              <SectionNavigator groupOrder={PLAN_GROUPS}>
+              <PlanDeckSections
+                preview={activePreview?.data ?? null}
+                hideEmptyLiabilities={Boolean(s.loan_prepayment_preview?.recommended_strategy_by_loan?.length)}
+                ssyDetail={s.ssy_summary_preview?.length ? <SsyTrackerSection rows={s.ssy_summary_preview} /> : undefined}
+                loading={activePreview?.loading ?? Boolean(activeWorkflowState)}
+                error={activePreview?.error ?? null}
+                onRetry={() =>
+                  setPreviews((prev) => {
+                    if (!activeTab) return prev;
+                    const next = { ...prev };
+                    delete next[activeTab.id];
+                    return next;
+                  })
+                }
+              />
 
-              {/* Risk */}
-              <div className="mb-7">
-                <ReviewSectionTitle icon={Activity}>Risk appetite</ReviewSectionTitle>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-4 text-sm text-slate-800 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200">
-                  {(() => {
-                    const ra = s.risk_appetite as Record<string, unknown> | undefined;
-                    const inner = ra?.risk_appetite as
-                      | { risk_appetite?: string; reason?: string }
-                      | string
-                      | undefined;
-                    const label =
-                      typeof inner === "string"
-                        ? inner
-                        : inner && typeof inner === "object"
-                          ? inner.risk_appetite
-                          : null;
-                    const reason =
-                      inner && typeof inner === "object" ? inner.reason : undefined;
-                    return (
-                      <>
-                        <p className="font-semibold text-[#1a365d] dark:text-sky-300">
-                          {label ?? "—"}
-                        </p>
-                        {reason ? (
-                          <p className="mt-2 text-[0.85rem] leading-relaxed text-slate-600 dark:text-slate-400">
-                            {reason}
-                          </p>
-                        ) : null}
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
 
               {/* Surplus & pools */}
+              <NavSection id="surplus" label="Surplus & asset pools" icon={ArrowsLeftRight} group="Cashflow" order={145} mergeInto="cash-journey">
               <div className="mb-7">
-                <ReviewSectionTitle icon={ArrowRightLeft}>
+                <ReviewSectionTitle icon={ArrowsLeftRight}>
                   Surplus &amp; asset pools
                 </ReviewSectionTitle>
                 {[...(s.goal_warnings ?? []), ...(s.bank_cash_warnings ?? [])].map(message => (
@@ -1404,10 +1496,12 @@ export function FinancialPlanPanel({
                   ]}
                 />
               </div>
+              </NavSection>
 
               {s.term_insurance_requirement ? (
+                <NavSection id="term" label="Term insurance" icon={ShieldCheck} group="Policies" order={185} replacedBy="policy-summary">
                 <div className="mb-7">
-                  <ReviewSectionTitle icon={Shield}>
+                  <ReviewSectionTitle icon={ShieldCheck}>
                     Term insurance requirement
                   </ReviewSectionTitle>
                   <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
@@ -1452,11 +1546,14 @@ export function FinancialPlanPanel({
                     </p>
                   ) : null}
                 </div>
+                </NavSection>
               ) : null}
 
-              {s.loan_prepayment_preview ? (
+              {/* The deck preview's Liabilities sections replace this table when they load. */}
+              {s.loan_prepayment_preview && !activePreview?.data?.liabilities?.loans.length ? (
+                <NavSection id="loans" label="Loan prepayment" icon={Bank} group="Liabilities" order={255}>
                 <div className="mb-7">
-                  <ReviewSectionTitle icon={Landmark}>Loan prepayment</ReviewSectionTitle>
+                  <ReviewSectionTitle icon={Bank}>Loan prepayment</ReviewSectionTitle>
                   <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
                     <span>
                       Household EMI ratio:{" "}
@@ -1585,10 +1682,12 @@ export function FinancialPlanPanel({
                     Pending advisor approval.
                   </p>
                 </div>
+                </NavSection>
               ) : null}
 
               {s.wealth_at_retirement_preview &&
               (s.wealth_at_retirement_preview.rows?.length ?? 0) > 0 ? (
+                <NavSection id="wealth" label="Wealth at retirement" icon={PiggyBank} group="Goals" order={405} mergeInto="goal-retirement">
                 <div className="mb-7">
                   <ReviewSectionTitle icon={PiggyBank}>
                     Wealth at retirement
@@ -1649,11 +1748,13 @@ export function FinancialPlanPanel({
                     </div>
                   </div>
                 </div>
+                </NavSection>
               ) : null}
 
               {s.annuity_preview ? (
+                <NavSection id="annuity" label="Retirement annuity" icon={Money} group="Goals" order={425} mergeInto="goal-retirement">
                 <div className="mb-7">
-                  <ReviewSectionTitle icon={Banknote}>
+                  <ReviewSectionTitle icon={Money}>
                     Retirement annuity
                     {s.annuity_preview.retirement_year
                       ? ` (${s.annuity_preview.retirement_year})`
@@ -1771,12 +1872,14 @@ export function FinancialPlanPanel({
                     tracker&apos;s remaining balance is unchanged.
                   </p>
                 </div>
+                </NavSection>
               ) : null}
 
               {/* Goal allocations — cards like reference HTML */}
               {s.goal_allocation_preview && s.goal_allocation_preview.length > 0 ? (
+                <NavSection id="goals" label="Goal allocations" icon={Flag} group="Goals" order={125} replacedBy="goal-summary">
                 <div className="mb-7">
-                  <ReviewSectionTitle icon={Target}>
+                  <ReviewSectionTitle icon={Flag}>
                     Goal allocations
                   </ReviewSectionTitle>
                   <div className="space-y-4">
@@ -1904,16 +2007,21 @@ export function FinancialPlanPanel({
                     })}
                   </div>
                 </div>
+                </NavSection>
               ) : null}
 
-              {s.ssy_summary_preview && s.ssy_summary_preview.length > 0 ? (
-                <SsyTrackerSection rows={s.ssy_summary_preview} />
+              {s.ssy_summary_preview && s.ssy_summary_preview.length > 0 &&
+              !activePreview?.data?.assets?.categories.some((c) => c.key === "ssy") ? (
+                <NavSection id="ssy" label="Sukanya Samriddhi" icon={HandCoins} group="Assets" order={335}>
+                  <SsyTrackerSection rows={s.ssy_summary_preview} />
+                </NavSection>
               ) : null}
 
               {/* Prioritized goals table */}
               {s.sorted_goals_preview && s.sorted_goals_preview.length > 0 ? (
+                <NavSection id="priority" label="Prioritized goals" icon={ListNumbers} group="Goals" order={115} mergeInto="goal-summary">
                 <div className="mb-7">
-                  <ReviewSectionTitle icon={Landmark}>
+                  <ReviewSectionTitle icon={Bank}>
                     Prioritized goals
                   </ReviewSectionTitle>
                   {s.goal_order_source === "advisor" ? (
@@ -1959,8 +2067,9 @@ export function FinancialPlanPanel({
                     </table>
                   </div>
                 </div>
+                </NavSection>
               ) : null}
-
+              </SectionNavigator>
             </div>
           ) : null}
         </div>

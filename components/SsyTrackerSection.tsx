@@ -1,7 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Star } from "lucide-react";
+import { HandCoins, type Icon as PhosphorIcon } from "@phosphor-icons/react";
+import { SectionTitle } from "./ui/SectionHeading";
 import { cn } from "@/lib/utils";
 
 export type SsySummaryEntry = {
@@ -18,21 +19,8 @@ function fmtInr(n: number | null | undefined): string {
   return `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 }
 
-function ReviewSectionTitle({
-  icon: Icon,
-  children,
-}: {
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="mb-3.5 flex items-center gap-2 border-b-2 border-sky-200 pb-1.5 text-[0.82rem] font-bold uppercase tracking-[0.07em] text-[#2b6cb0] dark:border-sky-800 dark:text-sky-300">
-      <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900">
-        <Icon className="h-3 w-3" strokeWidth={2.5} />
-      </span>
-      {children}
-    </div>
-  );
+function ReviewSectionTitle({ icon, children }: { icon: PhosphorIcon; children: React.ReactNode }) {
+  return <SectionTitle icon={icon} tone="green">{children}</SectionTitle>;
 }
 
 export function SsyTrackerSection({ rows }: { rows: SsySummaryEntry[] }) {
@@ -40,7 +28,7 @@ export function SsyTrackerSection({ rows }: { rows: SsySummaryEntry[] }) {
 
   return (
     <div className="mb-7">
-      <ReviewSectionTitle icon={Star}>SSY Tracker</ReviewSectionTitle>
+      <ReviewSectionTitle icon={HandCoins}>SSY Tracker</ReviewSectionTitle>
       <div className="space-y-3">
         {rows.map((entry, idx) => {
           const remaining = Number(entry.remaining_balance ?? 0);

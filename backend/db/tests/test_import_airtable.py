@@ -161,6 +161,14 @@ def test_unknown_fields_are_kept_in_extra_and_flags_are_dropped():
     assert out.client["extra"] == {"No of Shares": "40", "brand_new_field": "x"}
 
 
+def test_intake_form_helper_answers_are_not_kept():
+    out = t(has_kids="yes", marital_status="married", has_fd="yes", no_ulips=True,
+            property_kinds=["self_occupied", "land"], child_1_has_ssy="yes", child_1_plan_pg="yes",
+            is_kids="1")   # the intake form stores the child count here, as Airtable does
+    assert out.client["extra"] == {}
+    assert len(out.children) == 1
+
+
 def test_rsu_grant_with_vestings():
     out = t(rsu_company_1="Acme", rsu_ticker_1="acme", rsu_duration_1="2",
             rsu_1_year_1="2027", rsu_1_vesting_1="25", rsu_1_no_shares_1="100",

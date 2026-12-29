@@ -1,9 +1,9 @@
-"""Postgres client store for the dashboard API (plan 0017).
+"""Postgres client store for the dashboard API (plan 0019).
 
 Reads the normalised tables in backend/db/schema.sql and rebuilds the
 Airtable-shaped `fields` dict, so airtable_record_to_client_data, the planning
 workflow and the UI work unchanged. Writes the PATCH whitelist (spouse fields,
-education destinations) back to the tables.
+education destinations and streams) back to the tables.
 """
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ SELF_HOLDINGS = {
     "esop_vested": "vested_esop(s)_value",
     "esop_unvested": "unvested_esop(s)_value",
 }
-DESTINATION_FIELD = re.compile(r"child_(\d+)_(graduation|post_graduation)_destination")
+# child_N_{graduation,post_graduation}_{destination,stream} (PATCH whitelist in education_fields.py)
+EDUCATION_FIELD = re.compile(r"child_(\d+)_(graduation|post_graduation)_(destination|stream)")
 
 
 class ClientNotFound(LookupError):
@@ -421,7 +422,7 @@ def _patch(client_id, fields: dict) -> None:
 
         children = None
         for key, value in fields.items():
-            if not (m := DESTINATION_FIELD.fullmatch(key)):
+            if not (m := EDUCATION_FIELD.fullmatch(key)):
                 continue
             if children is None:
                 children = [r["id"] for r in conn.execute(
@@ -430,8 +431,9 @@ def _patch(client_id, fields: dict) -> None:
             if slot > len(children):
                 raise ValueError(f"{key}: this client has no child {slot}")
             level = "ug" if m[2] == "graduation" else "pg"
-            conn.execute("INSERT INTO child_education_plans (child_id, level, destination) VALUES (%s, %s, %s) "
-                         "ON CONFLICT (child_id, level) DO UPDATE SET destination = EXCLUDED.destination",
+            column = m[3]   # "destination" or "stream"; the column name is fixed by the regex
+            conn.execute(f"INSERT INTO child_education_plans (child_id, level, {column}) VALUES (%s, %s, %s) "
+                         f"ON CONFLICT (child_id, level) DO UPDATE SET {column} = EXCLUDED.{column}",
                          (children[slot - 1], level, value))
 
 
