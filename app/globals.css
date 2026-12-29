@@ -487,6 +487,19 @@ html:root {
     box-shadow 0.2s ease;
 }
 
+/* Sidebar input: same 24px side gutter as the header and messages, and off the bottom edge. */
+.copilotKitSidebar .copilotKitInputContainer {
+  padding: 0 24px 20px;
+}
+.copilotKitSidebar .copilotKitInput {
+  margin: 0;
+  width: 100%;
+  border-radius: 14px;
+}
+.copilotKitSidebar .copilotKitMessagesFooter {
+  padding: 4px 24px;
+}
+
 .copilotKitMessage.copilotKitUserMessage {
   margin-bottom: 30px;
   margin-top: 15px;

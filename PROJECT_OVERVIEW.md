@@ -337,6 +337,7 @@ Airtable record
 
 | Concern | Current behavior |
 |---------|------------------|
+| Intake form (`/intake`) | Produces `{ schema: "client-intake", version, status, source, record_id, updated_at, fields }`. `fields` uses **Airtable column names**, so `airtable_record_to_client_data(fields)` maps it unchanged (round-trip verified). Planned store: Postgres JSONB (not built). Helper keys (`has_kids`, `marital_status`, `has_home_loan`, `has_fd`, `has_lic`, `has_life_cover`, `no_ulips`, `child_N_has_ssy`, `child_N_plan_pg`, `property_kinds`) steer the form and are ignored by the mapper. Note: `is_kids` holds the child **count** (1–3) as in Airtable. |
 | Source of truth for inputs | Airtable; **spouse fields** and **education destinations** (Domestic/International) editable in-app (PATCH → Airtable). Plan inputs (rates, education target amounts, annuity) remain request-scoped overrides only. |
 | Plan persistence | None server-side; refresh loses plan and cached `workflow_state` (PPT download requires re-running Make plan) |
 | Chat thread persistence | `MemorySaver` in agent process only; lost on agent restart |
@@ -371,6 +372,11 @@ Airtable record
 |------|------|
 | `app/layout.tsx` | `CopilotKit` provider, optional `agent="dashboard_agent"` |
 | `app/page.tsx` | `CopilotSidebar`, clock readable, `ClientsDashboard` |
+| `app/intake/page.tsx` | Client intake form (replaces the Airtable form). `/intake` = advisor, new client; `/intake?client=<record_id>` = advisor, existing client pre-filled from `GET /api/airtable/clients/{id}`; `/intake?for=client` = shareable client link (no advisor-only fields, no record lookup) |
+| `components/intake/IntakeForm.tsx` | Intake UI: free section switching, profile-complete % (overall + per section), localStorage draft autosave, review, submit → JSON document (download / copy). **No server store yet** — submissions stay in the browser (`intake:submitted:*`) |
+| `components/IntakeStartCards.tsx` | Empty-dashboard cards: Record meeting (placeholder), Upload Excel (placeholder, picks a file only), Fill / share form |
+| `lib/intake/schema.ts` | Declarative sections; each section's fields are a pure function of the answers (event-driven: options/visibility change with earlier choices). Field keys = Airtable column names |
+| `lib/intake/engine.ts` | `applyChange`/`settle` (drop answers a change made invalid), `collect`, `toDocument`, validation, `progress`, `fieldsFromClientData` (planner payload → answers) |
 | `app/globals.css` | Tailwind v4 + CopilotKit CSS vars |
 | `app/api/copilotkit/route.ts` | Chat runtime proxy or direct Azure |
 | `app/api/airtable/clients/route.ts` | `GET` → FastAPI `/clients` |

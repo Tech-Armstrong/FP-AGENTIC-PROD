@@ -14,6 +14,7 @@ import {
   emptyAppliedRates,
 } from "./FinancialPlanPanel";
 import { DashboardSidebar } from "./DashboardSidebar";
+import { IntakeStartCards } from "./IntakeStartCards";
 import { IconTile, SectionLabel, SectionTitle, type Tone } from "./ui/SectionHeading";
 import { SlidingTabs } from "./ui/SlidingTabs";
 import { ChartTooltipCard } from "./ui/ChartTooltip";
@@ -26,7 +27,7 @@ const WORKSPACE_VIEW_META: Record<WorkspaceView, [typeof PresentationChart, Tone
   details: [IdentificationCard, "navy", "Client details"],
 };
 import { cn } from "@/lib/utils";
-import { Baby, Briefcase, ChartPieSlice, FilePpt, HandHeart, Info, IdentificationCard, PresentationChart, SquaresFour, SlidersHorizontal, Flag } from "@phosphor-icons/react";
+import { Baby, Briefcase, ClipboardText, HandHeart, Info, IdentificationCard, PresentationChart, SquaresFour, SlidersHorizontal, Flag } from "@phosphor-icons/react";
 import { SpouseDetailsPanel, spouseFromClientData, type SpouseData } from "./SpouseDetailsPanel";
 import { RealEstateTable, type RealEstateProperty } from "./RealEstateTable";
 import { MarriageGoalsSection, type MarriageGoalRow } from "./MarriageGoalsSection";
@@ -1350,19 +1351,7 @@ export function ClientsDashboard() {
             <p className="mt-4 max-w-lg text-[0.95rem] leading-relaxed text-muted-foreground">
               Review holdings, cash flow and goals in one place, then generate a complete plan and a client-ready deck.
             </p>
-            <ul className="mt-9 grid max-w-2xl gap-3 sm:grid-cols-3">
-              {[
-                { icon: ChartPieSlice, title: "Portfolio overview", text: "Net worth, allocation and cash flow" },
-                { icon: Flag, title: "Goal-based planning", text: "Education, retirement and more" },
-                { icon: FilePpt, title: "Client-ready deck", text: "Download the plan as slides" },
-              ].map(({ icon: Icon, title, text }) => (
-                <li key={title} className="rounded-xl border border-border bg-canvas/60 px-4 py-3.5">
-                  <Icon size={20} weight="duotone" className="text-blue-700 dark:text-blue-300" />
-                  <p className="mt-2 text-sm font-semibold text-heading">{title}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{text}</p>
-                </li>
-              ))}
-            </ul>
+            <IntakeStartCards />
             {clients.length > 0 && (
               <p className="mt-8 flex items-center gap-2 text-xs font-medium text-muted-foreground">
                 <Briefcase className="h-3.5 w-3.5" />
@@ -1405,6 +1394,14 @@ export function ClientsDashboard() {
                   </p>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-2.5">
+                  <a
+                    href={`/intake?client=${encodeURIComponent(detail.record_id)}`}
+                    title="Open the client's details in the intake form"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-sm font-semibold text-body transition-colors hover:bg-canvas hover:text-heading"
+                  >
+                    <ClipboardText size={16} weight="duotone" aria-hidden />
+                    Intake form
+                  </a>
                   <div ref={setPlanActionSlot} className="flex items-center" />
                 </div>
               </div>
