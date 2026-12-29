@@ -320,6 +320,44 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 
 ## 7. Data flow and state management
 
+### One-time goals in Airtable
+
+`backend-airtable/financial_goals.py` reads the populated amount and target year
+for each home purchase, real estate purchase, car, one-time vacation and custom goal.
+The optional `other_financial_goals` selector is used only to flag mismatches.
+Both spellings of vacation are accepted. Recurring vacation spending stays in monthly
+expenses and does not create a separate savings goal.
+
+Use `other_goal_name`, `capital_required_other_goal` and `target_year_other_goal`
+for the first custom goal. To record another goal, add the same three fields with
+a common suffix such as `_2`. The name is text, the amount is in rupees today
+and the year is a whole number. Additional numbered sets can be sparse.
+The dashboard and plan review flag incomplete, past, duplicate and conflicting entries.
+The planner counts identical names, amounts and years once. An unnamed custom goal
+with an amount and year is flagged and shown as Other Goal.
+
+Each wedding and other custom goal has its own PowerPoint funding slide. The opening
+summary groups goals into three rows. The road map lists individual goals.
+
+### Bank cash and funding
+
+The Airtable service maps three INR amounts through `Financial_Planning/cash.py`.
+Enter the balance once in `cash_at_bank`, excluding FDs and other separately listed assets.
+Within that balance, `lumpsum_kept_aside` is the amount authorized for investment and
+`emergency_fund` is the protected reserve. The dashboard and deck include the bank
+balance in assets. Only the investment amount enters the liquid pool. The reserve
+determines emergency coverage on new Airtable plans. Any other bank cash remains unassigned.
+
+An explicit zero is a known balance. A blank balance triggers a warning and only the
+declared investment amount counts as known cash. On legacy records, verify the reserve
+is separate from this amount. Negative values and allocations exceeding a known balance
+block plan generation. Verify old earmarks before populating fields and regenerate the plan
+to update a saved presentation.
+
+Run `python backend-airtable/add_cash_field.py` from the project root to check the
+configured table using the project environment. Add `--apply` to create the numeric
+column when absent. This requires schema access and does not write client data.
+
 ```
 Airtable record
     → GET /clients/{id} (dashboard load, cached in React `detail`)

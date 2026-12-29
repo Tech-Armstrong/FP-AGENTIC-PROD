@@ -28,11 +28,11 @@ SECTIONS: tuple[Section, ...] = (
     Section("protection", tokens=("protection_intro", "policies_comment", "cover_gap_comment")),
     Section("fixed-deposits", tokens=("fd_comment",)),
     Section("education", tokens=("ug_comment", "pg_comment")),
-    Section("marriage", tokens=("marriage_intro", "marriage_comment")),
     Section("ssy", tokens=("ssy_comment",)),
     Section("retirement", tokens=("retirement_section_intro", "retirement_summary_1",
                                   "retirement_summary_2", "annuity_comment")),
     Section("pf-ppf-nps", tokens=("pf_comment", "ppf_comment", "nps_comment")),
+    Section("marriage", row_fields=(("goals", "intro"), ("goals", "comment"))),
     Section("other-goals", row_fields=(("goals", "intro"), ("goals", "comment"))),
 )
 
@@ -55,8 +55,6 @@ def _section_output(skill: str, fs: dict, review_on) -> dict:
         return adapter._fds(fs)
     if skill == "education":
         return {**adapter._education(fs, "ug"), **adapter._education(fs, "pg")}
-    if skill == "marriage":
-        return adapter._marriage(fs, review_on)
     if skill == "ssy":
         return adapter._ssy(fs, review_on)
     if skill == "retirement":
@@ -76,7 +74,11 @@ def requested_keys(section: Section, values: dict) -> list[str]:
     keys = [t for t in section.tokens if values.get(t)]
     for list_key, field in section.row_fields:
         for i, row in enumerate(values.get(list_key) or []):
-            if isinstance(row, dict) and row.get(field):
+            if not isinstance(row, dict):
+                continue
+            if list_key == "goals" and adapter._is_wedding(row.get("name")) != (section.skill == "marriage"):
+                continue
+            if row.get(field):
                 keys.append(f"{list_key}[{i}].{field}")
     return keys
 

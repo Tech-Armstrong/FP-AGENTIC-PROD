@@ -597,7 +597,10 @@ def analyze_asset_portfolio(retirement_assets, liquid_assets, fixed_assets):
     # Process liquid assets
     for asset in liquid_assets:
         for asset_type, details in asset.items():
-            if asset_type == 'mutual_funds':
+            if asset_type == 'cash_at_bank':
+                current_value = details['current_value']
+                asset_name = 'Cash at Bank'
+            elif asset_type == 'mutual_funds':
                 current_value = details['current_value']
                 asset_name = f"Mutual Funds (ID: {details['asset_id']})"
             elif asset_type == 'direct_equity':

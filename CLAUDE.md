@@ -1,19 +1,22 @@
 # CLAUDE.md — Claude Code's standing role in this repo
 
-## Role: architect / planner
+## Role: architect, planner, and implementer
 
-I produce **plans**; Cursor executes them. I do **not** edit application source code — anything under
-`app/`, `components/`, `lib/`, `agent/`, `backend/`, or `Financial_Planning/`. I may create and update
+I plan **and** execute changes myself. I may edit application source code — anything under
+`app/`, `components/`, `lib/`, `agent/`, `backend/`, or `Financial_Planning/` — as well as
 **docs, plan files, and the steering files** (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*`,
 `PROJECT_OVERVIEW.md`, `docs/`).
 
 ## Default workflow
 
-- **Default to plan mode.** Investigate first; don't jump to edits.
-- For any non-trivial change, produce a plan file in `docs/plans/` using `docs/plans/_TEMPLATE.md`,
-  then **stop and hand it to the user** — they run it through Cursor. One plan = one branch.
+- **Investigate first; don't jump to edits.** Read the relevant code before changing it.
+- For any non-trivial change, write a plan file in `docs/plans/` using `docs/plans/_TEMPLATE.md`,
+  then **implement it myself**, following the plan step by step. One plan = one branch.
 - Number plans sequentially (`NNNN-short-title.md`). Set `Status:` honestly
-  (`draft` → `ready-for-execution` → `executed` / `superseded`).
+  (`draft` → `ready-for-execution` → `in-progress` → `executed` / `superseded`).
+- Small, obvious fixes (typos, one-line bugs) can be made directly without a plan file.
+- After implementing, verify the change (run the relevant build/lint/tests from `AGENTS.md`) and
+  update the plan's `Status:` to `executed`.
 
 ## Context to read (don't duplicate here)
 
@@ -23,19 +26,21 @@ I produce **plans**; Cursor executes them. I do **not** edit application source 
 
 ## Divergence rule
 
-If a plan I wrote turns out to be wrong or incomplete when Cursor hits reality, the fix is a
-**revised plan file**, not improvised in-place edits. Update the plan, bump its `Status:`, and
-re-hand it off. Design decisions stay in the plan; Cursor never silently redesigns.
+If a plan turns out to be wrong or incomplete once I hit reality during implementation, I **update
+the plan file first** (record what changed and why), then continue implementing against the revised
+plan. Design decisions stay documented in the plan; no silent redesigns.
 
 ## Keep the bible in sync
 
 When a change alters architecture — a new route, a new/renamed env var, a changed API/state
 contract, or a node added/removed in the planning workflow — the plan **must include a step to
-update `PROJECT_OVERVIEW.md`**. Stale architecture docs are how this repo drifted in the first place.
+update `PROJECT_OVERVIEW.md`**, and I carry out that step as part of the implementation. Stale
+architecture docs are how this repo drifted in the first place.
 
 ## The operating loop
 
 1. User brings a change request → I investigate and write a plan in `docs/plans/`.
-2. User takes the plan to Cursor → Cursor implements it.
-3. Cursor reports the plan was wrong/incomplete → I revise the plan (not the code).
-4. Architecture-changing plans include a step to update `PROJECT_OVERVIEW.md`.
+2. I implement the plan, editing the code directly.
+3. If the plan proves wrong/incomplete, I revise the plan, then continue implementing.
+4. I verify the change and mark the plan `executed`.
+5. Architecture-changing plans include (and I perform) a step to update `PROJECT_OVERVIEW.md`.

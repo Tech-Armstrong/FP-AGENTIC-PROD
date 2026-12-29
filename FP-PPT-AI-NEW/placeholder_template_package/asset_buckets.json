@@ -7,6 +7,7 @@
     "ncd_govt"
   ],
   "liquid": [
+    "cash_at_bank",
     "mutual_funds",
     "direct_equity",
     "fixed_deposits",
