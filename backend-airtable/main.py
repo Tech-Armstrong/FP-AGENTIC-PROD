@@ -1,8 +1,9 @@
 """
 Financial Planning API
 ======================
-FastAPI server that fetches client records from Airtable and returns
-structured client data for the Next.js dashboard.
+FastAPI server that fetches client records and returns structured client data
+for the Next.js dashboard. The records come from Airtable or, with
+CLIENT_STORE=postgres, from the Postgres store (plan 0017, postgres_store.py).
 """
 
 import os
@@ -65,6 +66,11 @@ AIRTABLE_HEADERS = {
     "Authorization": f"Bearer {AIRTABLE_TOKEN}",
     "Content-Type":  "application/json",
 }
+
+# ── Client store: airtable (default) or postgres (plan 0017) ─────────────────
+CLIENT_STORE = os.getenv("CLIENT_STORE", "airtable").strip().lower() or "airtable"
+if CLIENT_STORE not in ("airtable", "postgres"):
+    raise RuntimeError(f"CLIENT_STORE must be 'airtable' or 'postgres', not {CLIENT_STORE!r}")
 
 
 @asynccontextmanager
@@ -711,17 +717,12 @@ def apply_retirement_rate_overrides(
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "client_store": CLIENT_STORE}
 
 
 @app.get("/clients")
 def list_clients():
-    records = fetch_all_airtable_records()
-    clients = [
-        {"record_id": rec["id"], "name": rec.get("fields", {}).get("Name", f"Record {rec['id']}")}
-        for rec in records
-    ]
-    return {"clients": clients}
+    return {"clients": store_list_clients()}
 
 
 def _require_airtable_token() -> None:
@@ -752,24 +753,64 @@ def patch_airtable_record(record_id: str, fields: dict) -> dict:
     return resp.json().get("fields", {})
 
 
+# Store dispatch. Both stores return Airtable-shaped `fields`, so
+# airtable_record_to_client_data and everything after it is store-agnostic.
+
+def _postgres_call(fn, *args):
+    import postgres_store
+
+    try:
+        return fn(postgres_store, *args)
+    except postgres_store.ClientNotFound as exc:
+        raise HTTPException(status_code=404, detail="Client record not found") from exc
+    except postgres_store.StoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=f"Client database unavailable: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def store_list_clients() -> list[dict]:
+    if CLIENT_STORE == "postgres":
+        return _postgres_call(lambda s: s.list_clients())
+    return [
+        {"record_id": rec["id"], "name": rec.get("fields", {}).get("Name", f"Record {rec['id']}")}
+        for rec in fetch_all_airtable_records()
+    ]
+
+
+def store_get_fields(record_id: str) -> dict:
+    if CLIENT_STORE == "postgres":
+        return _postgres_call(lambda s, rid: s.get_fields(rid), record_id)
+    return fetch_airtable_record_fields(record_id)
+
+
+def store_patch_fields(record_id: str, fields: dict) -> None:
+    if CLIENT_STORE == "postgres":
+        _postgres_call(lambda s, rid, f: s.patch_fields(rid, f), record_id, fields)
+    else:
+        patch_airtable_record(record_id, fields)
+
+
 @app.get("/clients/{record_id}")
 def get_client_data(record_id: str):
-    _require_airtable_token()
-    fields = fetch_airtable_record_fields(record_id)
+    if CLIENT_STORE == "airtable":
+        _require_airtable_token()
+    fields = store_get_fields(record_id)
     client_payload = airtable_record_to_client_data(fields)
     return {"record_id": record_id, "client_data": client_payload}
 
 
 @app.patch("/clients/{record_id}")
 def patch_client_data(record_id: str, body: ClientPatchRequest):
-    _require_airtable_token()
+    if CLIENT_STORE == "airtable":
+        _require_airtable_token()
     try:
         validated_fields = validate_client_patch_fields(body.fields)
     except ClientPatchValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    patch_airtable_record(record_id, validated_fields)
-    fields = fetch_airtable_record_fields(record_id)
+    store_patch_fields(record_id, validated_fields)
+    fields = store_get_fields(record_id)
     client_payload = airtable_record_to_client_data(fields)
     return {"record_id": record_id, "client_data": client_payload}
 
@@ -839,12 +880,7 @@ def run_financial_plan(req: FinancialPlanRequest):
     """
     import traceback
 
-    resp = http_requests.get(f"{AIRTABLE_URL}/{req.record_id}", headers=AIRTABLE_HEADERS)
-    if resp.status_code == 404:
-        raise HTTPException(status_code=404, detail="Client record not found in Airtable")
-    if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Airtable error: {resp.text}")
-    fields = resp.json().get("fields", {})
+    fields = store_get_fields(req.record_id)
     client_payload = airtable_record_to_client_data(fields)
     cash_errors = client_payload["investment_details"]["financial_summary"][0]["bank_cash"]["errors"]
     if cash_errors:
