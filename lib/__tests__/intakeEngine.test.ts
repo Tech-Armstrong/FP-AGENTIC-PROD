@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyChange, collect, progress, fieldError, fieldsFromClientData, isoDate, toDocument } from "../intake/engine";
-import { visibleFields, type Values } from "../intake/schema";
+import { addItem, applyChange, collect, removeItem, progress, fieldError, fieldsFromClientData, isoDate, toDocument } from "../intake/engine";
+import { GOAL_REPEAT, plannedGoals, targetValue, todaysValue, visibleFields, type Values } from "../intake/schema";
 
 const keys = (v: Values, mode: "advisor" | "client" = "advisor") => visibleFields(v, mode).map((f) => f.key);
 const set = (v: Values, pairs: Record<string, unknown>) =>
@@ -39,11 +39,11 @@ describe("intake form rules", () => {
   });
 
   it("earmarks policies only for goals that exist, and clears an earmark when its goal goes", () => {
-    let v = set({}, { other_financial_goals: ["Car"], has_lic: "Yes", no_lic_policies: "1" });
+    let v = set({}, { no_other_goals: "1", goal_1_name: "Car", has_lic: "Yes", no_lic_policies: "1" });
     const earmark = () => visibleFields(v, "advisor").find((f) => f.key === "lic_policy_1_linked_goal_name")!;
     expect(earmark().options).toEqual(["Retirement", "Car"]);
     v = set(v, { lic_policy_1_linked_goal_name: "Car" });
-    v = set(v, { other_financial_goals: [] });
+    v = set(v, { goal_1_name: "" });
     expect(v.lic_policy_1_linked_goal_name).toBeUndefined();
   });
 
@@ -56,7 +56,7 @@ describe("intake form rules", () => {
   it("stores only answers still on screen, with numbers as numbers", () => {
     let v = set({}, { is_car_loan: "Yes", car_loan_emi: "21000", car_loan_rate_intrest: "9.5" });
     v = set(v, { is_car_loan: "No" });
-    expect(collect(v, "advisor")).toEqual({ is_car_loan: "No" });
+    expect(collect(v, "advisor")).toEqual({ is_car_loan: "No", pension_scheme_name: "None", "Is_esop(s)": "None" });
     v = set(v, { is_car_loan: "Yes" });
     expect(collect(v, "advisor")).toMatchObject({ car_loan_emi: 21000, car_loan_rate_intrest: 9.5 });
   });
@@ -65,12 +65,12 @@ describe("intake form rules", () => {
     expect(keys({})).toContain("Relationship Manager Name");
     expect(keys({}, "client")).not.toContain("Relationship Manager Name");
     const doc = toDocument({ Name: "A", "Relationship Manager Name": "RM" }, "client", "submitted");
-    expect(doc.fields).toEqual({ Name: "A" });
+    expect(doc.fields).toEqual({ Name: "A", pension_scheme_name: "None", "Is_esop(s)": "None" });
   });
 
   it("bounds goal years by the retirement year", () => {
-    const v = set({}, { dob: "1990-01-01", desired_retirement_age: "55", other_financial_goals: ["Car"] });
-    const year = visibleFields(v, "advisor").find((f) => f.key === "target_year_car")!;
+    const v = set({}, { dob: "1990-01-01", desired_retirement_age: "55", no_other_goals: "1" });
+    const year = visibleFields(v, "advisor").find((f) => f.key === "goal_1_year")!;
     expect(year.max).toBe(2045);
     expect(fieldError(year, "2050")).toMatch(/At most/);
   });
@@ -148,9 +148,10 @@ describe("existing client into the form", () => {
       is_car_loan: "Yes",
       car_loan_emi: 21000,
       is_personal_loan: "No",
-      other_financial_goals: ["Car"],
-      capital_required_car: 4000000,
-      target_year_car: 2035,
+      no_other_goals: "1",
+      goal_1_name: "Car",
+      goal_1_amount: targetValue(4000000, 2035),
+      goal_1_year: 2035,
     });
     expect(out.FD_1_bank_name).toBeUndefined();
   });
@@ -169,8 +170,62 @@ describe("profile progress", () => {
     expect(before.pct).toBe(0);
     v = set(v, { is_car_loan: "Yes" });
     const loans = () => progress(v, "advisor").sections[4];
-    expect(loans().missingRequired).toBe(5); // home + personal answers, car's three amounts
+    expect(loans().missingRequired).toBe(5); // home + personal answers, one car loan's three amounts
+    v = set(v, { no_car_loan: "2" });
+    expect(loans().missingRequired).toBe(8); // plus two car loans' three amounts
     v = set(v, { is_car_loan: "No", has_home_loan: "No", is_personal_loan: "No" });
     expect(loans()).toMatchObject({ pct: 100, missingRequired: 0 });
+  });
+});
+
+describe("tick boxes, loans and marriage", () => {
+  it("derives the NPS and employer-stock columns from the tick boxes", () => {
+    const v = set({}, { retirement_kinds: ["EPF", "NPS"], employer_stock: ["ESOPs", "RSUs"], pf_current_value: "100" });
+    expect(collect(v, "advisor")).toMatchObject({ pension_scheme_name: "NPS", "Is_esop(s)": "RSU(S)", pf_current_value: 100 });
+    expect(visibleFields(v, "advisor").map((f) => f.key)).not.toContain("ppf_current_value");
+  });
+
+  it("numbers loans after the first and keeps loan 1 on Airtable's names", () => {
+    const v = set({}, { is_personal_loan: "Yes", no_personal_loan: "2" });
+    const keys = visibleFields(v, "advisor").map((f) => f.key);
+    expect(keys).toContain("personal_loan_oustanding_amount");
+    expect(keys).toContain("personal_loan_2_outstanding_amount");
+  });
+
+  it("asks marriage year and amount only after yes", () => {
+    let v = set({}, { has_kids: "Yes", is_kids: "1", child_1_name: "Asha" });
+    expect(visibleFields(v, "advisor").map((f) => f.key)).not.toContain("child_1_marriage_target_year");
+    v = set(v, { child_1_plan_marriage: "Yes" });
+    expect(visibleFields(v, "advisor").map((f) => f.key)).toEqual(expect.arrayContaining(["child_1_marriage_target_year", "child_1_marriage_target_amount"]));
+  });
+});
+
+describe("goals", () => {
+  it("lists retirement and children's goals from earlier answers", () => {
+    const v = set({}, {
+      dob: "1990-01-01", desired_retirement_age: "60", has_kids: "Yes", is_kids: "1", child_1_name: "Asha",
+      child_1_graduation_stream: "MBBS", child_1_plan_marriage: "Yes", child_1_marriage_target_year: "2045",
+    });
+    expect(plannedGoals(v).map((g) => g.title)).toEqual(["Retirement", "Asha's graduation", "Asha's marriage"]);
+    expect(plannedGoals(v)[0].detail).toBe("2050, at age 60");
+  });
+
+  it("puts added goals into Airtable's goal columns", () => {
+    let v = addItem(addItem({}, GOAL_REPEAT, "advisor"), GOAL_REPEAT, "advisor");
+    v = set(v, { goal_1_name: "Vacation", goal_1_amount: "300000", goal_1_year: "2030", goal_2_name: "Boat", goal_2_amount: "900000", goal_2_year: "2035" });
+    expect(collect(v, "advisor")).toMatchObject({
+      other_financial_goals: ["Vaccation", "Other goal"],
+      capital_required_vaccation: todaysValue(300000, 2030),
+      target_year_vaccation: 2030,
+      other_goal_name: "Boat",
+      capital_required_other_goal: todaysValue(900000, 2035),
+    });
+  });
+
+  it("removing a goal moves the later ones up", () => {
+    let v = set({}, { no_other_goals: "2", goal_1_name: "Car", goal_2_name: "Boat", goal_2_year: "2035" });
+    v = removeItem(v, GOAL_REPEAT, 1, "advisor");
+    expect(v).toMatchObject({ no_other_goals: "1", goal_1_name: "Boat", goal_1_year: "2035" });
+    expect(v.goal_2_name).toBeUndefined();
   });
 });
