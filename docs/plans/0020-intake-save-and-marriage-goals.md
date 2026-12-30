@@ -36,7 +36,7 @@ custom goals in `/intake`, and submitting saves the whole form to Postgres.
 ## Implementation steps
 1. Schema + migration: `goal_type` gains `marriage`; `child_id` references `children`
    (cascade), set exactly when the type is `marriage`; one marriage goal per child.
-2. `transform()`: `child_N_marriage_cost` / `child_N_marriage_year` -> marriage goal. Split
+2. `transform()`: `child_N_marriage_target_amount` / `child_N_marriage_target_year` -> marriage goal. Split
    `load()` so the row writing (`write_client_details`) is shared with the API.
 3. `read_financial_goals()`: emit `"<child> Marriage"` with `child_slot`.
 4. `postgres_store`: rebuild the marriage fields; `create_client`, `replace_client`,
@@ -51,7 +51,7 @@ custom goals in `/intake`, and submitting saves the whole form to Postgres.
 - `PUT /clients/{id}` `{fields, base_version}` -> same, `status: "updated"`; 409 on conflict
 - `GET /clients/{id}` adds `version` (Postgres mode)
 - `financial_goals[]` in the payload: optional `child_slot` on marriage goals
-- Form keys: `child_N_plan_marriage`, `child_N_marriage_cost`, `child_N_marriage_year`,
+- Form keys: `child_N_plan_marriage`, `child_N_marriage_target_amount`, `child_N_marriage_target_year`,
   `no_other_goals`, `other_goal_name_2..5` with matching amount/year
 
 ## Env / ports touched
@@ -86,3 +86,14 @@ Login for the client link, writing to Airtable, more than 3 children, planner ch
 - Not fixed, existed before: Make plan returns 500 (`current_fees_of_graduation`) when a child has
   no education details.
 - Tests: importer 25, backend-airtable 57 (with `TEST_DATABASE_URL`), vitest 172.
+
+## Revision (2026-12-30): merged with main's intake redesign (`f25c026`)
+Main reworked the same form while this branch was open. Combined design:
+- Main's form layout and field names win (hence `child_N_marriage_target_*` above); custom goals
+  are its Add/Remove list, entered as target-year amounts and stored in today's money.
+- Every added goal is saved (main kept only the first custom one), as are car and personal
+  loans 2-5 and up to 5 ULIPs. All of them reach the planner.
+- Bonds, NPS maturity and school costs left the form; an edit carries their stored values over.
+- A client with more than 5 goals is refused (409), since the list shows 5.
+- Kept from this branch: legal-age minimum for marriage, custom goals after retirement.
+- Checked by opening and saving the 21 real clients on a copy: planner input unchanged.

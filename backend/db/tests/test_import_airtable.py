@@ -198,13 +198,24 @@ def test_bad_values_warn_instead_of_failing():
 
 
 def test_marriage_goal_is_linked_to_its_child():
-    out = t(child_1_marriage_cost="2500000", child_1_marriage_year="2045")
+    out = t(child_1_marriage_target_amount="2500000", child_1_marriage_target_year="2045")
     goal = next(g for g in out.financial_goals if g["goal_type"] == "marriage")
     assert (goal["goal_name"], goal["target_year"], goal["_child_order"]) == ("Kid Marriage", 2045, 1)
     assert not [w for w in out.warnings if "marriage" in w.lower()]
 
 
 def test_marriage_goal_without_a_year_is_kept_in_extra():
-    out = t(child_1_marriage_cost="2500000")
+    out = t(child_1_marriage_target_amount="2500000")
     assert all(g["goal_type"] != "marriage" for g in out.financial_goals)
-    assert out.client["extra"]["child_1_marriage_cost"] == "2500000"
+    assert out.client["extra"]["child_1_marriage_target_amount"] == "2500000"
+
+
+def test_form_loans_after_the_first_and_helper_answers():
+    out = t(is_car_loan="Yes", car_loan_emi="10000", car_loan_2_emi="7000", car_loan_2_outstanding_amount="300000",
+            car_loan_2_rate_intrest="9", home_loan_4_emi="5000", no_car_loan="2", retirement_kinds=["EPF"],
+            employer_stock=["ESOPs"], goal_1_name="Car", goal_1_amount=1, goal_1_year=2030, vacation_recurring="Yes")
+    cars = [(loan["emi_amount"], loan["outstanding_balance"]) for loan in out.loans if loan["loan_type"] == "car"]
+    assert (7000, 300000) in cars and len(cars) == 2
+    assert any(loan["loan_type"] == "home" and loan["emi_amount"] == 5000 for loan in out.loans)
+    assert out.client["extra"] == {"vacation_recurring": "Yes"}
+    assert not [w for w in out.warnings if "unmapped" in w]

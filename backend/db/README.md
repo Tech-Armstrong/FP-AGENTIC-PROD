@@ -100,8 +100,8 @@ Airtable returned, so the mapper, the planner and the UI are unchanged. Because 
 flags are rebuilt from the actual rows, records the Airtable path dropped (a ULIP with
 `is_ulips` unticked, a car loan with `is_car_loan` blank, the `NPS accumulated till date`
 column) do reach the plan. Until the payload is built natively, the mapper's slot limits
-apply: 3 children, 3 FDs, 2 home loans, 3 LIC policies, 2 ULIPs, 1 car and 1 personal
-loan, 1 bond, 1 spouse FD/bond. Extra rows are logged by the API, not shown.
+apply: 3 children, 3 FDs, 5 loans each of home, car and personal,
+3 LIC policies, 5 ULIPs, 1 bond, 1 spouse FD/bond. Extra rows are logged by the API, not shown.
 
 Tests for the store need a throwaway database whose name contains `test`:
 

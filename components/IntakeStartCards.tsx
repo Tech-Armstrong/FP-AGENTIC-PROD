@@ -86,7 +86,7 @@ export function IntakeStartCards() {
       </Card>
 
       <Card icon={ClipboardText} title="Fill / share form" text="Enter details or send the client a link">
-        <Link href="/intake" className={cn(ACTION, "bg-brand text-brand-foreground hover:bg-brand-hover")}>
+        <Link href="/intake" target="_blank" rel="noopener" className={cn(ACTION, "bg-brand text-brand-foreground hover:bg-brand-hover")}>
           Fill form
         </Link>
         <button

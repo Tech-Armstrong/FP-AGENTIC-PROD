@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, CheckCircle, Copy, DownloadSimple } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, Check, CheckCircle, Copy, DownloadSimple, Plus, Trash } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { BTN_PRIMARY, BTN_SECONDARY } from "@/components/ui/Modal";
-import { GOAL_DISPLAY, SECTIONS, sectionFields, type Field, type IntakeMode, type Values } from "@/lib/intake/schema";
+import { GOAL_DISPLAY, SECTIONS, sectionFields, upgradeValues, type Field, type IntakeMode, type Values } from "@/lib/intake/schema";
 import {
+  addItem,
   applyChange,
+  removeItem,
   fieldError,
   fieldsFromClientData,
   firstInvalidSection,
@@ -143,11 +145,15 @@ function FieldInput({
   value,
   error,
   onChange,
+  toggleValue,
+  onToggle,
 }: {
   field: Field;
   value: unknown;
   error: string | null;
   onChange: (v: unknown) => void;
+  toggleValue?: unknown;
+  onToggle?: (v: unknown) => void;
 }) {
   const id = `f-${field.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const words = field.type === "money" ? inWords(value) : null;
@@ -172,7 +178,7 @@ function FieldInput({
       const opts = cur && !field.options!.includes(cur) ? [...field.options!, cur] : field.options!;
       control = (
         <select id={id} value={cur} onChange={(e) => onChange(e.target.value)} aria-invalid={!!error} className={INPUT}>
-          <option value="">Choose…</option>
+          <option value="">{field.placeholder ?? "Choose…"}</option>
           {opts.map((o) => (
             <option key={o} value={o}>
               {o}
@@ -254,7 +260,22 @@ function FieldInput({
       style={{ "--tab-shift": "6px" } as CSSProperties}
     >
       {isGroupControl ? <p className="mb-1.5 text-[13px] font-medium text-heading">{field.label}</p> : label}
-      {control}
+      {field.toggle ? (
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">{control}</div>
+          <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-sm text-body">
+            <input
+              type="checkbox"
+              checked={toggleValue === "Yes"}
+              onChange={(e) => onToggle?.(e.target.checked ? "Yes" : "")}
+              className="h-4 w-4 cursor-pointer rounded border-border accent-brand"
+            />
+            {field.toggle.label}
+          </label>
+        </div>
+      ) : (
+        control
+      )}
       {note && (
         <p className={cn("mt-1 text-xs", error ? "text-red-600 dark:text-red-400" : "text-muted-foreground")}>{note}</p>
       )}
@@ -290,7 +311,7 @@ function Review({ values, mode, onEdit }: { values: Values; mode: IntakeMode; on
   return (
     <div className="flex flex-col gap-4">
       {SECTIONS.map((s, i) => {
-        const rows = sectionFields(s, values, mode).filter((f) => !isEmpty(values[f.key]));
+        const rows = sectionFields(s, values, mode).filter((f) => !isEmpty(values[f.key]) || (f.toggle && values[f.toggle.key] === "Yes"));
         return (
           <section key={s.id} className="rounded-xl border border-border p-4">
             <div className="flex items-center justify-between gap-3">
@@ -309,7 +330,11 @@ function Review({ values, mode, onEdit }: { values: Values; mode: IntakeMode; on
                       {f.group && f.group !== s.title ? `${f.group} · ` : ""}
                       {f.label}
                     </dt>
-                    <dd className="figure shrink-0 text-right font-medium text-heading">{display(f, values[f.key])}</dd>
+                    <dd className="figure shrink-0 text-right font-medium text-heading">
+                      {[isEmpty(values[f.key]) ? "" : display(f, values[f.key]), f.toggle && values[f.toggle.key] === "Yes" ? f.toggle.label : ""]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </dd>
                   </div>
                 ))}
               </dl>
@@ -433,7 +458,7 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
     if (draft) {
       try {
         const d = JSON.parse(draft) as Draft;
-        setValues(d.values ?? {});
+        setValues(upgradeValues(d.values ?? {}));
         setStep(Math.min(d.step ?? 0, reviewStep));
         setVersion(d.version ?? null);
         setSubmissionKey(d.submissionKey || newSubmissionKey());
@@ -485,6 +510,14 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
     },
     [mode],
   );
+
+  const repeat = SECTIONS[step]?.repeat;
+  const editList = (next: (cur: Values) => Values) => {
+    setDirty(true);
+    setValues(next);
+  };
+  const add = () => repeat && editList((cur) => addItem(cur, repeat, mode));
+  const remove = (n: number) => repeat && editList((cur) => removeItem(cur, repeat, n, mode));
 
   const go = (i: number) => {
     setStep(i);
@@ -652,6 +685,19 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
             <div className="mt-6">
               {section ? (
                 <div className="flex flex-col gap-6">
+                  {section.summary && (
+                    <ul className="flex flex-col divide-y divide-border rounded-xl border border-border bg-canvas/60">
+                      {section.summary(values).map((g) => (
+                        <li key={g.title} className="flex items-start gap-3 px-4 py-3">
+                          <Check className="mt-0.5 h-4 w-4 shrink-0 text-green-600 dark:text-green-400" weight="bold" aria-hidden />
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-heading">{g.title}</p>
+                            <p className="text-xs text-muted-foreground">{g.detail}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {grouped(fields).map((g) => {
                     const grid = (
                       <div className={cn("grid gap-x-5 gap-y-4", g.fields.every((f) => f.cols === 3) ? "grid-cols-3" : "sm:grid-cols-2")}>
@@ -662,6 +708,8 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
                             value={values[f.key]}
                             error={showErrors || (touched.has(f.key) && !isEmpty(values[f.key])) ? fieldError(f, values[f.key]) : null}
                             onChange={(v) => change(f.key, v)}
+                            toggleValue={f.toggle ? values[f.toggle.key] : undefined}
+                            onToggle={f.toggle ? (v) => change(f.toggle!.key, v) : undefined}
                           />
                         ))}
                       </div>
@@ -669,12 +717,34 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
                     return g.title ? (
                       <fieldset key={g.id} className="tab-panel-enter rounded-xl border border-border p-4 sm:p-5" style={{ "--tab-shift": "8px" } as CSSProperties}>
                         <legend className="px-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">{g.title}</legend>
+                        {g.fields[0].item != null && (
+                          <div className="-mt-1 mb-3 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => remove(g.fields[0].item!)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash className="h-3.5 w-3.5" aria-hidden />
+                              Remove
+                            </button>
+                          </div>
+                        )}
                         {grid}
                       </fieldset>
                     ) : (
                       <div key={g.id}>{grid}</div>
                     );
                   })}
+                  {repeat && (Number(values[repeat.countKey]) || 0) < repeat.max && (
+                    <button
+                      type="button"
+                      onClick={add}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-border px-4 py-3 text-sm font-medium text-body transition-colors hover:border-brand hover:text-brand"
+                    >
+                      <Plus className="h-4 w-4" aria-hidden />
+                      {repeat.addLabel}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <Review values={values} mode={mode} onEdit={go} />

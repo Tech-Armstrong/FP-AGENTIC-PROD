@@ -53,4 +53,13 @@ describe("saving the intake form", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(localStorage.getItem("intake:draft:r2")).toBeNull();
   });
+
+  it("keeps a draft when only the Add a goal button was used", async () => {
+    draft("intake:draft:r3", { step: 5, version: "abc" });
+    const saved = localStorage.getItem("intake:draft:r3")!;
+    render(<IntakeForm mode="advisor" recordId="r3" />);
+    fireEvent.click(await screen.findByText("Add a goal"));
+    await waitFor(() => expect(localStorage.getItem("intake:draft:r3")).not.toBe(saved), { timeout: 2000 });
+    expect(JSON.parse(localStorage.getItem("intake:draft:r3")!).values.no_other_goals).toBe("1");
+  });
 });

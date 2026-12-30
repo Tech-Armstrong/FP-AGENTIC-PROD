@@ -359,7 +359,7 @@ def airtable_record_to_client_data(fields: dict) -> dict:
     # ── 7. Liabilities ───────────────────────────────────────────────────────
     liabilities = []
     num_home_loans = _i("no_home_loan")
-    for n in range(1, 3):
+    for n in range(1, 6):
         if n > num_home_loans and num_home_loans > 0:
             break
         emi = _f(f"home_loan_{n}_emi")
@@ -374,31 +374,23 @@ def airtable_record_to_client_data(fields: dict) -> dict:
                 "time_left_to_come_out_of_penalty_period(months)": 0,
             })
 
-    if _bool("is_car_loan"):
-        emi = _f("car_loan_emi")
-        bal = _f("car_loan_outstanding_amount")
-        if emi or bal:
-            liabilities.append({
-                "type":                "Car loan",
-                "outstanding_balance": bal,
-                "interest_rate":       _rate("car_loan_rate_intrest"),
-                "emi_amount":          emi,
-                "is_under_penalty_period": False,
-                "time_left_to_come_out_of_penalty_period(months)": 0,
-            })
-
-    if _bool("is_personal_loan"):
-        emi = _f("personal_loan_emi")
-        bal = _f("personal_loan_oustanding_amount")
-        if emi or bal:
-            liabilities.append({
-                "type":                "Personal loan",
-                "outstanding_balance": bal,
-                "interest_rate":       _rate("personal_loan_rate_intrest"),
-                "emi_amount":          emi,
-                "is_under_penalty_period": False,
-                "time_left_to_come_out_of_penalty_period(months)": 0,
-            })
+    # Loan 1 keeps Airtable's names ("oustanding" is its spelling); the form numbers loans 2-5.
+    for kind, first_balance in (("car", "car_loan_outstanding_amount"), ("personal", "personal_loan_oustanding_amount")):
+        if not _bool(f"is_{kind}_loan"):
+            continue
+        for n in range(1, 6):
+            prefix = f"{kind}_loan_" if n == 1 else f"{kind}_loan_{n}_"
+            emi = _f(f"{prefix}emi")
+            bal = _f(first_balance if n == 1 else f"{prefix}outstanding_amount")
+            if emi or bal:
+                liabilities.append({
+                    "type":                f"{kind.capitalize()} loan",
+                    "outstanding_balance": bal,
+                    "interest_rate":       _rate(f"{prefix}rate_intrest"),
+                    "emi_amount":          emi,
+                    "is_under_penalty_period": False,
+                    "time_left_to_come_out_of_penalty_period(months)": 0,
+                })
 
     # ── 8. LIC policies (up to 3) ────────────────────────────────────────────
     lic_policies = []
@@ -420,10 +412,10 @@ def airtable_record_to_client_data(fields: dict) -> dict:
             "linked_goal":          _s(f"{p}linked_goal_name"),
         })
 
-    # ── 9. ULIPs (up to 2) ───────────────────────────────────────────────────
+    # ── 9. ULIPs (up to 5) ───────────────────────────────────────────────────
     ulip_list = []
     if _bool("is_ulips"):
-        for n in range(1, 3):
+        for n in range(1, 6):
             p    = f"ulip_policy_{n}_"
             name = _s(f"{p}name")
             if not name:
@@ -634,6 +626,8 @@ def airtable_record_to_client_data(fields: dict) -> dict:
             "lump_sum_available":                            _f("lumpsum_kept_aside"),
             "miscellaneous_kids_education_expenses_monthly": _f("miscellaneous_expenses"),
             "annual_vacation_expenses":                      _f("current_annual_vaction_expenses"),
+            "vacation_frequency":                            _s("Vaccation_Frequency"),
+            "vacation_recurring":                            _bool("vacation_recurring"),
             "emergency_fund_maintained":                     _f("emergency_fund"),
         }],
         "real_estate_investment": real_estate,

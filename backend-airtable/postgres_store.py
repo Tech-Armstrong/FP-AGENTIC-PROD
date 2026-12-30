@@ -27,7 +27,7 @@ if _DB_DIR not in sys.path:
 logger = logging.getLogger(__name__)
 
 # Fixed slots the Airtable mapper reads. Rows beyond these are logged, not shown.
-MAX_CHILDREN, MAX_FDS, MAX_HOME_LOANS, MAX_LIC, MAX_ULIPS = 3, 3, 2, 3, 2
+MAX_CHILDREN, MAX_FDS, MAX_LOANS_PER_KIND, MAX_LIC, MAX_ULIPS = 3, 3, 5, 3, 5
 
 TYPED_GOALS = {
     "home_purchase": ("Home Purchase - Residential", "capital_required_for_home_purchase", "target_year_home_purchase"),
@@ -167,6 +167,8 @@ def _build_fields(conn, client_id) -> dict:
                      ("lumpsum_kept_aside", "lumpsum_kept_aside"), ("cash_at_bank", "cash_at_bank")):
         put(key, cash.get(col))
 
+    put("vacation_recurring", client["extra"].get("vacation_recurring"))   # form only; it has no column
+
     spouse = conn.execute("SELECT * FROM spouses WHERE client_id = %(id)s", {"id": client_id}).fetchone()
     if spouse:
         put("spouse_name", spouse["full_name"])
@@ -268,10 +270,10 @@ def _build_fields(conn, client_id) -> dict:
 
     loans = _rows(conn, "SELECT * FROM loans WHERE client_id = %(id)s ORDER BY display_order, id", client_id)
     homes = [x for x in loans if x["loan_type"] == "home"]
-    overflow("home loans", homes, MAX_HOME_LOANS)
+    overflow("home loans", homes, MAX_LOANS_PER_KIND)
     if homes:
-        f["no_home_loan"] = min(len(homes), MAX_HOME_LOANS)
-    for n, loan in enumerate(homes[:MAX_HOME_LOANS], start=1):
+        f["no_home_loan"] = min(len(homes), MAX_LOANS_PER_KIND)
+    for n, loan in enumerate(homes[:MAX_LOANS_PER_KIND], start=1):
         put(f"home_loan_{n}_emi", loan["emi_amount"])
         put(f"home_loan_{n}_rate_of_intrest", loan["interest_rate"])
         put(f"home_loan_{n}_outstanding_amount", loan["outstanding_balance"])
@@ -281,12 +283,16 @@ def _build_fields(conn, client_id) -> dict:
          "personal_loan_rate_intrest"),
     ):
         of_type = [x for x in loans if x["loan_type"] == loan_type]
-        overflow(f"{loan_type} loans", of_type, 1)
+        overflow(f"{loan_type} loans", of_type, MAX_LOANS_PER_KIND)
         if of_type:
             f[flag] = "Yes"
             put(emi, of_type[0]["emi_amount"])
             put(bal, of_type[0]["outstanding_balance"])
             put(rate, of_type[0]["interest_rate"])
+        for n, loan in enumerate(of_type[1:MAX_LOANS_PER_KIND], start=2):
+            put(f"{loan_type}_loan_{n}_emi", loan["emi_amount"])
+            put(f"{loan_type}_loan_{n}_outstanding_amount", loan["outstanding_balance"])
+            put(f"{loan_type}_loan_{n}_rate_intrest", loan["interest_rate"])
     overflow("other loans", [x for x in loans if x["loan_type"] == "other"], 0)
 
     goals = _rows(conn, "SELECT * FROM financial_goals WHERE client_id = %(id)s ORDER BY target_year, goal_name",
@@ -294,8 +300,8 @@ def _build_fields(conn, client_id) -> dict:
     marriages = [g for g in goals if g["goal_type"] == "marriage"]
     for g in marriages:
         if slot := child_slots.get(g["child_id"]):
-            put(f"child_{slot}_marriage_cost", g["capital_required_today"])
-            put(f"child_{slot}_marriage_year", g["target_year"])
+            put(f"child_{slot}_marriage_target_amount", g["capital_required_today"])
+            put(f"child_{slot}_marriage_target_year", g["target_year"])
     selectable = [g for g in goals if g["goal_type"] != "marriage"]
     selected_labels, other_n = [], 0
     for g in selectable:
@@ -483,7 +489,8 @@ def _patch_single_row(conn, client_id, fields, *, table, where, fixed, columns):
 
 MAX_RSU_COMPANIES, MAX_RSU_YEARS, MAX_OTHER_GOALS = 3, 4, 5
 # Stored for the client but not asked by the form: an edit keeps them.
-NOT_ON_FORM = ("cash_at_bank", "Vaccation_Frequency")
+NOT_ON_FORM = ("cash_at_bank", "miscellaneous_expenses", "is_bonds", "bond_name", "bond_invested_amount",
+               "bond_rate_interest", "bond_tenure", "bond_amount_contribution")
 _DETAIL_TABLES = ("client_cashflow", "spouses", "children", "child_education_plans", "child_savings_schemes",
                   "market_holdings", "retirement_accounts", "fixed_income_holdings", "real_estate", "loans",
                   "rsu_grants", "rsu_vestings", "financial_goals", "insurance_policies")
@@ -570,8 +577,9 @@ def replace_client(record_id: str, fields: dict, base_version: str) -> dict:
                                + "), and saving here would remove them.")
 
         merged = dict(fields)
-        keep = NOT_ON_FORM + (("bond_amount_contribution",) if merged.get("bond_invested_amount") else ())
-        for key in keep:
+        # The NPS maturity goes with the account, so it is kept only while the form still has one.
+        nps = merged.get("pension_scheme_current_value") or merged.get("pension_scheme_contribution")
+        for key in NOT_ON_FORM + (("pension_scheme_maturity_date",) if nps else ()):
             if key in current:
                 merged.setdefault(key, current[key])
         t = _transform(merged)
@@ -581,7 +589,8 @@ def replace_client(record_id: str, fields: dict, base_version: str) -> dict:
             "g.priority_order, k.full_name AS child_name FROM financial_goals g LEFT JOIN children k ON k.id = g.child_id "
             "WHERE g.client_id = %s AND g.target_year < %s", (client_id, date.today().year)).fetchall()
 
-        row = dict(t.client, extra=Jsonb({**client["extra"], **t.client["extra"]}))
+        kept_extra = {k: v for k, v in client["extra"].items() if k != "vacation_recurring"}   # the form asks this
+        row = dict(t.client, extra=Jsonb({**kept_extra, **t.client["extra"]}))
         if t.relationship_manager:
             row["relationship_manager_id"] = relationship_manager_id(conn, t.relationship_manager)
         conn.execute(f"UPDATE clients SET {', '.join(f'{k} = %s' for k in row)} WHERE id = %s",
@@ -645,6 +654,7 @@ def _not_on_form(conn, client_id, current: dict) -> list[str]:
     Rewrites the client from `current` in a savepoint, compares the rows, and rolls back.
     """
     import psycopg
+    from financial_goals import read_financial_goals
     from import_airtable import delete_client_details, write_client_details
 
     hidden = []
@@ -662,8 +672,7 @@ def _not_on_form(conn, client_id, current: dict) -> list[str]:
     if max(slots(r"rsu_company_(\d+)"), default=0) > MAX_RSU_COMPANIES or \
             max(slots(r"rsu_\d+_year_(\d+)"), default=0) > MAX_RSU_YEARS:
         hidden.append("RSU grants")
-    if "rsu_company_1" in current and (current.get("vested_esop(s)_value") or current.get("unvested_esop(s)_value")):
-        hidden.append("ESOPs held together with RSUs")
-    if max(slots(r"other_goal_name_(\d+)"), default=0) > MAX_OTHER_GOALS:
-        hidden.append("custom goals")
+    shown_goals = [g for g in read_financial_goals(current)[0] if not g.get("child_slot")]
+    if len(shown_goals) > MAX_OTHER_GOALS:
+        hidden.append(f"more than {MAX_OTHER_GOALS} goals")
     return hidden

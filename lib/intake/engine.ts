@@ -8,17 +8,24 @@
  */
 
 import {
-  GOALS,
   GOAL_DISPLAY,
+  GOAL_REPEAT,
   MAX_OTHER_GOALS,
+  MAX_ULIPS,
+  targetValue,
+  LOAN_KINDS,
+  MAX_LOANS,
   PROPERTY_KINDS,
+  loanKeys,
   SECTIONS,
-  otherGoalKeys,
+  derivedColumns,
   sectionFields,
   ssyKeys,
   str,
   visibleFields,
+  yes,
   type Field,
+  type Repeat,
   type IntakeMode,
   type Section,
   type Values,
@@ -91,6 +98,30 @@ export function applyChange(values: Values, key: string, value: unknown, mode: I
   return settle(values, next, mode);
 }
 
+/** Append one item to a section's repeat list. */
+export function addItem(values: Values, repeat: Repeat, mode: IntakeMode): Values {
+  const n = Math.min(repeat.max, (Number(values[repeat.countKey]) || 0) + 1);
+  return applyChange(values, repeat.countKey, String(n), mode);
+}
+
+/** Drop item n and move the later items up one place. */
+export function removeItem(values: Values, repeat: Repeat, n: number, mode: IntakeMode): Values {
+  const total = Number(values[repeat.countKey]) || 0;
+  const next = { ...values };
+  for (let i = n; i < total; i++) {
+    const to = repeat.keys(i);
+    const from = repeat.keys(i + 1);
+    to.forEach((k, j) => {
+      if (isEmpty(values[from[j]])) delete next[k];
+      else next[k] = values[from[j]];
+    });
+  }
+  for (const k of repeat.keys(total)) delete next[k];
+  if (total - 1 > 0) next[repeat.countKey] = String(total - 1);
+  else delete next[repeat.countKey];
+  return settle(values, next, mode);
+}
+
 export function parseNumber(raw: unknown): number | null {
   if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
   const s = str(raw).replace(/[,₹%\s]/g, "");
@@ -103,6 +134,7 @@ export function parseNumber(raw: unknown): number | null {
 export function collect(values: Values, mode: IntakeMode): IntakeDocument["fields"] {
   const out: IntakeDocument["fields"] = {};
   for (const f of visibleFields(values, mode)) {
+    if (f.toggle && yes(values[f.toggle.key])) out[f.toggle.key] = "Yes";
     const raw = values[f.key];
     if (isEmpty(raw)) continue;
     if (NUMERIC.has(f.type)) {
@@ -114,7 +146,11 @@ export function collect(values: Values, mode: IntakeMode): IntakeDocument["field
       out[f.key] = str(raw);
     }
   }
-  return out;
+  for (const s of SECTIONS) {
+    const n = s.repeat && Number(values[s.repeat.countKey]);
+    if (s.repeat && n) out[s.repeat.countKey] = String(n); // how many added items, so they reload
+  }
+  return { ...out, ...derivedColumns(values) };
 }
 
 export function toDocument(
@@ -250,8 +286,9 @@ export function fieldsFromClientData(payload: unknown): Values {
   put("current_salary", num(fs.monthly_salary));
   put("other_income", num(fs["other_income(rental/interest/other)"]));
   put("current_monthly_expsenses", num(fs.monthly_expenses_excl_emis));
-  put("miscellaneous_expenses", num(fs.miscellaneous_kids_education_expenses_monthly));
   put("current_annual_vaction_expenses", num(fs.annual_vacation_expenses));
+  put("Vaccation_Frequency", fs.vacation_frequency);
+  if (fs.vacation_recurring) v.vacation_recurring = "Yes";
   put("emergency_fund", num(fs.emergency_fund_maintained));
   put("lumpsum_kept_aside", num(fs.lump_sum_available));
 
@@ -273,11 +310,14 @@ export function fieldsFromClientData(payload: unknown): Values {
   put("ppf_current_value", num(ppf.current_value));
   put("ppf_contribution", num(ppf.annual_contribution));
   const nps = arr(ret.nps)[0];
-  v.pension_scheme_name = nps ? "NPS" : "None";
+  const retKinds: string[] = [];
+  if (num(epf.current_value) || num(epf.employee_employer_contribution_monthly)) retKinds.push("EPF");
+  if (num(ppf.current_value) || num(ppf.annual_contribution)) retKinds.push("PPF");
+  if (nps) retKinds.push("NPS");
+  if (retKinds.length) v.retirement_kinds = retKinds;
   if (nps) {
     put("pension_scheme_current_value", num(nps.current_value));
     put("pension_scheme_contribution", num(nps.monthly_contribution));
-    put("pension_scheme_maturity_date", str(nps.maturity_year).slice(0, 4));
   }
 
   const fds = arr(inv.fixed_deposits).filter((f) => f.name_of_bank !== "Spouse FD/Bond").slice(0, 3);
@@ -290,20 +330,15 @@ export function fieldsFromClientData(payload: unknown): Values {
     put(`FD_${n}_rate_of_intrest`, pct(f.interest_rate));
     put(`FD_${n}_maturity_date`, isoDate(f.maturity_date));
   });
-  const bond = arr(inv.bonds)[0];
-  v.is_bonds = YN(!!bond);
-  if (bond) {
-    put("bond_name", bond.bond_name);
-    put("bond_invested_amount", num(bond.invested_amount));
-    put("bond_rate_interest", pct(bond.interest_rate));
-    put("bond_tenure", num(bond.tenure_years));
-  }
 
   const rsu = arr(inv.rsu).slice(0, 3);
   const esop = obj(arr(inv.esops)[0]);
   const vested = Math.max(0, num(esop.vested_esops_value) - num(sEsop.vested));
   const unvested = Math.max(0, num(esop.unvested_esops_value) - num(sEsop.unvested));
-  v["Is_esop(s)"] = rsu.length ? "RSU(S)" : vested || unvested ? "ESOP(S)" : "None";
+  const stockKinds: string[] = [];
+  if (vested || unvested) stockKinds.push("ESOPs");
+  if (rsu.length) stockKinds.push("RSUs");
+  if (stockKinds.length) v.employer_stock = stockKinds;
   put("vested_esop(s)_value", vested);
   put("unvested_esop(s)_value", unvested);
   if (rsu.length) v["No of companies"] = String(rsu.length);
@@ -351,61 +386,38 @@ export function fieldsFromClientData(payload: unknown): Values {
   put("spouse_investment_fd_bond_maturity_date", isoDate(fd.maturity_date));
 
   const loans = arr(p.liabilities);
-  const home = loans.filter((l) => /home/i.test(str(l.type))).slice(0, 2);
-  v.has_home_loan = YN(home.length > 0);
-  if (home.length) v.no_home_loan = String(home.length);
-  home.forEach((l, i) => {
-    put(`home_loan_${i + 1}_outstanding_amount`, num(l.outstanding_balance));
-    put(`home_loan_${i + 1}_emi`, num(l.emi_amount));
-    put(`home_loan_${i + 1}_rate_of_intrest`, pct(l.interest_rate));
-  });
-  const car = loans.find((l) => /car/i.test(str(l.type)));
-  v.is_car_loan = YN(!!car);
-  if (car) {
-    put("car_loan_outstanding_amount", num(car.outstanding_balance));
-    put("car_loan_emi", num(car.emi_amount));
-    put("car_loan_rate_intrest", pct(car.interest_rate));
-  }
-  const personal = loans.find((l) => /personal/i.test(str(l.type)));
-  v.is_personal_loan = YN(!!personal);
-  if (personal) {
-    put("personal_loan_oustanding_amount", num(personal.outstanding_balance));
-    put("personal_loan_emi", num(personal.emi_amount));
-    put("personal_loan_rate_intrest", pct(personal.interest_rate));
+  for (const { kind, has, count: countKey } of LOAN_KINDS) {
+    const mine = loans.filter((l) => new RegExp(kind, "i").test(str(l.type))).slice(0, MAX_LOANS);
+    v[has] = YN(mine.length > 0);
+    if (mine.length) v[countKey] = String(mine.length);
+    mine.forEach((l, i) => {
+      const k = loanKeys(kind, i + 1);
+      put(k.balance, num(l.outstanding_balance));
+      put(k.emi, num(l.emi_amount));
+      put(k.rate, pct(l.interest_rate));
+    });
   }
 
-  const picked: string[] = [];
-  let others = 0;
+  // A child's marriage is asked with the child; every other goal is in the added list.
+  const goals: Record<string, any>[] = [];
   for (const g of arr(p.financial_goals)) {
-    const name = str(g.goal_name);
     const child = num(g.child_slot);
-    if (child) {
-      v[`child_${child}_plan_marriage`] = "Yes";
-      put(`child_${child}_marriage_cost`, num(g.capital_required_today));
-      put(`child_${child}_marriage_year`, num(g.target_year));
+    if (!child) {
+      goals.push(g);
       continue;
     }
-    // The planner says "Vacation"; the stored option keeps Airtable's "Vaccation".
-    const known = GOALS.find((x) => (GOAL_DISPLAY[x.label] ?? x.label).toLowerCase() === name.toLowerCase());
-    let slot: { amount: string; year: string };
-    if (known && known.label !== "Other goal" && !picked.includes(known.label)) {
-      picked.push(known.label);
-      slot = known;
-    } else {
-      if (others === MAX_OTHER_GOALS) continue; // the API refuses to save such a client from the form
-      others += 1;
-      const keys = otherGoalKeys(others);
-      put(keys.name, name);
-      slot = keys;
-    }
-    put(slot.amount, num(g.capital_required_today));
-    put(slot.year, num(g.target_year));
+    v[`child_${child}_plan_marriage`] = "Yes";
+    put(`child_${child}_marriage_target_amount`, num(g.capital_required_today));
+    put(`child_${child}_marriage_target_year`, num(g.target_year));
   }
-  if (others) {
-    picked.push("Other goal");
-    v.no_other_goals = String(others);
-  }
-  if (picked.length) v.other_financial_goals = picked;
+  // The API refuses to save a client with more goals than the form can show.
+  goals.slice(0, MAX_OTHER_GOALS).forEach((g, i) => {
+    const n = i + 1;
+    put(`goal_${n}_name`, GOAL_DISPLAY[str(g.goal_name)] ?? g.goal_name);
+    put(`goal_${n}_amount`, targetValue(num(g.capital_required_today), num(g.target_year)));
+    put(`goal_${n}_year`, num(g.target_year));
+  });
+  if (goals.length) v[GOAL_REPEAT.countKey] = String(Math.min(goals.length, MAX_OTHER_GOALS));
 
   const life = arr(p.life_insurance)[0];
   v.has_life_cover = YN(!!life);
@@ -433,7 +445,7 @@ export function fieldsFromClientData(payload: unknown): Values {
     put(`${c}maturity_value`, num(x.maturity_value));
     put(`${c}linked_goal_name`, x.linked_goal);
   });
-  const ulips = arr(inv.ulips).slice(0, 2);
+  const ulips = arr(inv.ulips).slice(0, MAX_ULIPS);
   v.is_ulips = YN(ulips.length > 0);
   if (ulips.length) v.no_ulips = String(ulips.length);
   ulips.forEach((x, i) => {

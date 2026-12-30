@@ -71,10 +71,10 @@ def read_financial_goals(fields, current_year=None):
     # Marriage goals belong to a child, so they need no selection. "<name> Marriage" is the form
     # the allocation step recognises when it draws on that child's SSY account.
     marriage_slots = {int(m[1]) for field in fields if (m := re.fullmatch(
-        r"child_([1-9][0-9]*)_marriage_(?:cost|year)", field))}
+        r"child_([1-9][0-9]*)_marriage_target_(?:amount|year)", field))}
     for slot in sorted(marriage_slots):
         child = " ".join(str(fields.get(f"child_{slot}_name") or "").split())
-        add("Marriage", f"child_{slot}_marriage_cost", f"child_{slot}_marriage_year",
+        add("Marriage", f"child_{slot}_marriage_target_amount", f"child_{slot}_marriage_target_year",
             f"{child or f'Child {slot}'} Marriage", child_slot=slot)
     for label in sorted(unmatched):
         warnings.append(f"Review the selection '{label}'. No matching goal fields were found.")

@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import {
   ChevronLeft,
   ChevronRight,
   Menu,
-  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -157,19 +155,6 @@ export function DashboardSidebar({
             )}
           </div>
         )}
-        <div className={cn("flex shrink-0 items-center gap-1.5", railCollapsed && "flex-col")}>
-        <Link
-          href="/intake"
-          aria-label="New client"
-          title="New client"
-          className={cn(
-            "inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-[length:var(--radius-control)] bg-brand text-xs font-semibold text-brand-foreground transition-colors duration-200 hover:bg-brand-hover",
-            railCollapsed ? "w-8" : "px-2.5",
-          )}
-        >
-          <Plus className="h-4 w-4" aria-hidden />
-          {!railCollapsed && "New"}
-        </Link>
         <button
           type="button"
           onClick={toggleCollapsed}
@@ -182,7 +167,6 @@ export function DashboardSidebar({
             <ChevronLeft className="h-4 w-4" aria-hidden />
           )}
         </button>
-        </div>
       </div>
 
       {!railCollapsed && (

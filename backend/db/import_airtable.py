@@ -35,9 +35,11 @@ DERIVED_FIELDS = frozenset({
     "other_financial_goals",
     # Intake form (/intake) helper answers that steer the form; the mapper ignores them too.
     "has_kids", "marital_status", "has_home_loan", "has_fd", "has_lic", "has_life_cover",
-    "no_ulips", "property_kinds", "no_other_goals",
+    "no_ulips", "property_kinds", "no_other_goals", "no_car_loan", "no_personal_loan",
+    "retirement_kinds", "employer_stock",
 })
-DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"), re.compile(r"child_\d+_(?:has_ssy|plan_pg|plan_marriage)"))
+DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"), re.compile(r"child_\d+_(?:has_ssy|plan_pg|plan_marriage)"),
+                    re.compile(r"goal_\d+_(?:name|amount|year)"))   # the form also fills the goal columns
 
 
 # ── Value parsing ────────────────────────────────────────────────────────────
@@ -362,7 +364,7 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
             "ssy": ssy,
         })
         # Marriage goal, linked to this child. The name matches what the planner looks for.
-        cost_key, year_key = f"{p}marriage_cost", f"{p}marriage_year"
+        cost_key, year_key = f"{p}marriage_target_amount", f"{p}marriage_target_year"
         cost, year = r.money(cost_key), r.integer(year_key, low=1900, high=2200)
         if cost and year is not None:
             out.financial_goals.append({
@@ -494,6 +496,11 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
         ("car", "is_car_loan", "car_loan_emi", "car_loan_outstanding_amount", "car_loan_rate_intrest"),
         ("personal", "is_personal_loan", "personal_loan_emi", "personal_loan_oustanding_amount",
          "personal_loan_rate_intrest"),
+        # The form numbers further loans of a kind from 2.
+        *((kind, f"is_{kind}_loan", f"{kind}_loan_{n}_emi", f"{kind}_loan_{n}_outstanding_amount",
+           f"{kind}_loan_{n}_rate_intrest")
+          for kind in ("car", "personal")
+          for n in r.slots(rf"{kind}_loan_(\d+)_(?:emi|outstanding_amount|rate_intrest)")),
     ):
         row = {"loan_type": loan_type, "emi_amount": r.money(emi_key), "interest_rate": r.rate(rate_key),
                "outstanding_balance": r.money(bal_key), "_property_key": None}
@@ -632,8 +639,9 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
         if _blank(value) or value in (0, "0", [], False):
             continue
         extra[key] = value
-    if extra:
-        r.warnings.append("unmapped fields kept in clients.extra: " + ", ".join(sorted(extra)))
+    unmapped = sorted(set(extra) - {"vacation_recurring"})   # a form answer that lives in extra on purpose
+    if unmapped:
+        r.warnings.append("unmapped fields kept in clients.extra: " + ", ".join(unmapped))
     client["extra"] = extra
     out.warnings = r.warnings
     return out
