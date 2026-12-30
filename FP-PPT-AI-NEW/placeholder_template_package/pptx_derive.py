@@ -26,6 +26,7 @@ ASSETS = {
     "real_estate": "Real Estate",
     "mutual_funds": "Mutual Funds",
     "epf": "EPF",
+    "cash_at_bank": "Cash at Bank",
     "fixed_deposits": "Fixed Deposits",
     "gold": "Gold & SGB",
     "ppf": "PPF",

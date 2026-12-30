@@ -82,6 +82,8 @@ export type PlanSummary = {
   liquidity_flag?: string | null;
   flexibility?: string | null;
   spending_behavior?: Record<string, unknown> | null;
+  bank_cash_warnings?: string[];
+  goal_warnings?: string[];
   ending_liquid_pool?: number | null;
   ending_monthly_surplus?: number | null;
   sorted_goals_preview?: {
@@ -1464,6 +1466,9 @@ export function FinancialPlanPanel({
                 <ReviewSectionTitle icon={ArrowsLeftRight}>
                   Surplus &amp; asset pools
                 </ReviewSectionTitle>
+                {[...(s.goal_warnings ?? []), ...(s.bank_cash_warnings ?? [])].map(message => (
+                  <p key={message} className="mb-2 text-sm text-amber-800 dark:text-amber-200">{message}</p>
+                ))}
                 <KvGrid
                   items={[
                     {

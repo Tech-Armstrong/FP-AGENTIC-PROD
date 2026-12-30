@@ -69,7 +69,7 @@ export function MarriageGoalsSection({ goals }: { goals: MarriageGoalRow[] }) {
               className="border-b border-gray-100 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800/50"
             >
               <td className="align-middle px-4 py-2 text-left text-gray-900 dark:text-gray-100">
-                {goal.child_name ?? goal.goal_name ?? `Child ${idx + 1}`}
+                {goal.goal_name ?? goal.child_name ?? `Goal ${idx + 1}`}
               </td>
               <td className="align-middle px-4 py-2 text-left text-gray-700 dark:text-gray-300">
                 {goal.target_year ?? "—"}

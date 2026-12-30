@@ -304,8 +304,7 @@ def _implied_rate(today, future, years):
 # ----------------------------------------------------------- slide 1, 2
 
 SUMMARY_GROUPS = (
-    (("marriage", "wedding"), "Kid's Marriage"),
-    (("retirement",), "Retirement"),
+    (("marriage", "wedding"), "Marriage"),
     (("vacation", "vaccation", "travel", "holiday"), "Vacation"),
     (("home", "house", "property", "renovation", "flat", "plot"), "Home"),
     (("car", "vehicle"), "Vehicle"),
@@ -316,7 +315,9 @@ SUMMARY_GROUPS = (
 def _summary_goal_name(name):
     if _education_stage(name):
         return "Kid's Education"
-    lowered = str(name or "").lower()
+    lowered = str(name or "").strip().lower()
+    if lowered == "retirement":
+        return "Retirement"
     for words, label in SUMMARY_GROUPS:
         if any(w in lowered for w in words):
             return label
@@ -353,7 +354,11 @@ def _personal(fs, review_on):
         label = _summary_goal_name(g.get("goal_name"))
         if label and g.get("target_year"):
             years_by.setdefault(label, set()).add(str(g["target_year"]))
-    rows = sorted(years_by.items(), key=lambda kv: min(kv[1]))[:3]
+    rows = sorted(years_by.items(), key=lambda kv: min(kv[1]))
+    if len(rows) > 3:
+        # The cover has three slots. Point to the full road-map for the rest.
+        years = sorted(set().union(*(ys for _, ys in rows[2:])))
+        rows = rows[:2] + [("Other goals", {years[0], years[-1]})]
     values["summary_goal"] = [{"name": n, "years": " · ".join(sorted(ys))} for n, ys in rows]
     return values
 
@@ -367,6 +372,18 @@ def _existing_sips(fs):
     them as committed savings alongside the plan's new SIPs."""
     return sum(_number(mf.get("sip_amount")) for mf in _investments(fs).get("mutual_funds") or []
                if isinstance(mf, dict))
+
+
+def _reserve(fs):
+    """Only an explicitly reserved amount represents emergency savings."""
+    summary = _financial_summary(fs)
+    if "emergency_fund_maintained" in summary or "cash_at_bank" in summary:
+        return _number(summary.get("emergency_fund_maintained"))
+    # Older snapshots lack the reserve field. Exclude committed funds.
+    allocation = fs.get("optimal_goal_allocation") or {}
+    available = _number(allocation.get("ending_liquid_pool", fs.get("liquid_pool")))
+    prepaid = _number((fs.get("optimal_loan_allocation") or {}).get("allocated_lump_sum"))
+    return max(0.0, available - prepaid)
 
 
 def _cashflow(fs, review_on):
@@ -429,9 +446,7 @@ def _cashflow(fs, review_on):
             sentence += f" {_money(held)} of savings is kept aside to cover this."
     values["cashflow_comment"] = sentence
 
-    # Slide 7 -- diagnostic. Emergency reserve is liquid assets over a month's
-    # outgoings (expenses and EMIs).
-    liquid = _number(fs.get("liquid_pool"))
+    liquid = _reserve(fs)
     outgo = expenses + emis
     months = liquid / outgo if outgo else 0
     values["emergency_reserve"] = f"{months:.0f} months" if months >= 1 else "Under a month"
@@ -442,11 +457,11 @@ def _cashflow(fs, review_on):
     values["health_summary"] = (
         f"Your financial health is {tone}, with a score of {score}%. "
         f"{shares['savings']} of income goes to goal SIPs, EMIs take {shares['emis']}, "
-        f"and liquid assets cover {values['emergency_reserve'].lower()} of outgoings.")
+        f"and emergency savings cover {values['emergency_reserve'].lower()} of outgoings.")
     if surplus < 0:
         values["health_summary"] = (
             f"The score is {score}%. Commitments exceed income by {_rupees(-surplus)} a month. "
-            f"Liquid assets cover {values['emergency_reserve'].lower()} of outgoings.")
+            f"Emergency savings cover {values['emergency_reserve'].lower()} of outgoings.")
     return values
 
 
@@ -488,7 +503,7 @@ def _health_tone(score):
 
 def _cashflow_without_income(fs, expenses, emis, sips):
     """Slides 3 and 7 for a client with no monthly income recorded."""
-    liquid = _number(fs.get("liquid_pool"))
+    liquid = _reserve(fs)
     outgo = expenses + emis
     months = liquid / outgo if outgo else 0
     reserve = f"{months:.0f} months" if months >= 1 else "Under a month"
@@ -516,7 +531,7 @@ def _cashflow_without_income(fs, expenses, emis, sips):
         "health_score": f"{score}%",
         "health_summary": (
             f"Your financial health is {_health_tone(score)}, with a score of {score}%. With no monthly "
-            f"income recorded, the score rests on liquid assets, which cover {reserve.lower()} of outgoings"
+            f"income recorded, emergency savings cover {reserve.lower()} of outgoings"
             + (f", against {_money(emis)} a month in EMIs." if emis else ", with no EMIs to service.")),
     }
 
@@ -914,7 +929,7 @@ def _goals_section(fs, review_on):
         freed = freed[:3] + [(freed[-1][0], "Later increases", sum(row[2] for row in freed[3:]))]
     values["freed"] = [{"year": str(yr), "event": event, "amount": _rupees(amount)}
                        for yr, event, amount in freed]
-    retirement_sip = sum(_sip_today(g, year) for g in goals if "retirement" in str(g.get("goal_name", "")).lower())
+    retirement_sip = sum(_sip_today(g, year) for g in goals if str(g.get("goal_name", "")).strip().lower() == "retirement")
     values["retirement_sip_today"] = _rupees(retirement_sip)
     committed = sips + existing
     values["monthly_savings"] = values["monthly_savings_short"] = _rupees(committed) if committed else "Nil"
@@ -962,7 +977,7 @@ def _display_goal_name(name):
     stage = _education_stage(text)
     if stage:
         return f"{_child_of(text)} — {'undergraduate' if stage == 'ug' else 'postgraduate'}"
-    return text[:1].upper() + text[1:]
+    return "Retirement" if text.casefold() == "retirement" else text
 
 
 # ------------------------------------------------- slides 15, 16, 18
@@ -1146,51 +1161,6 @@ def _education(fs, stage):
             + ("Targets are the amounts set for each course." if advisor_set
                else "Costs are inflated from today's fees to the year each course begins.")
         )
-    return values
-
-
-# ------------------------------------------------- slide 32 marriage
-
-def _marriage(fs, review_on):
-    goals = sorted((g for g in _goals(fs) if any(w in str(g.get("goal_name", "")).lower()
-                                                 for w in ("marriage", "wedding"))),
-                   key=lambda g: g.get("target_year") or 0)
-    if not goals:
-        return {}
-    first = goals[0]
-    year = first.get("target_year")
-    required = sum(_number(g.get("target_corpus")) for g in goals)
-    today = sum(_today_cost(fs, g) for g in goals)
-    rate = _implied_rate(_today_cost(fs, first), _number(first.get("target_corpus")),
-                         (year or review_on.year) - review_on.year)
-    values = {
-        "marriage_year": str(year or ""),
-        "marriage_cost_today": _money(today) if today else DASH,
-        "marriage_inflation": f"{rate:.0%}" if rate is not None else DASH,
-        "marriage_years_left": str((year or review_on.year) - review_on.year),
-        "marriage_future_cost": _money(required),
-        "marriage_intro": ("One combined goal for the family. " + _goal_status(first)),
-    }
-    rows = []
-    for g in goals:
-        child = _child_of(re.sub(r"\s*(marriage|wedding)\s*$", "", str(g.get("goal_name", "")), flags=re.I))
-        for label, terms, value in _source_groups(g):
-            rows.append((label, " · ".join(p for p in (terms, child) if p), value))
-    rows = _fit(rows, 3)
-    for k in range(1, 4):
-        label, terms, value = rows[k - 1] if k <= len(rows) else ("", "", None)
-        values[f"marriage_src{k}_label"] = label
-        values[f"marriage_src{k}_terms"] = terms
-        values[f"marriage_src{k}_value"] = _money(value) if value else ""
-    corpus = sum(_reached(g) for g in goals)
-    margin = corpus - required
-    values["marriage_corpus"] = _money(corpus)
-    values["marriage_margin"] = (f"{_money(margin)} clear of the target" if margin >= 0
-                                 else f"{_money(-margin)} short of the target")
-    ry = _retirement_year(fs, review_on)
-    values["marriage_contributions_end"] = str(ry or DASH)
-    values["marriage_comment"] = (
-        "Keep this corpus in a separate folio from the retirement pot, so it is not drawn down by accident.")
     return values
 
 
@@ -1450,13 +1420,15 @@ def _schemes(fs, review_on):
 
 # ------------------------------------------------- slides 27, 29 goals
 
-NAMED_GOAL_WORDS = ("retirement", "marriage", "wedding")
+
+def _is_wedding(name):
+    return any(word in str(name or "").casefold() for word in ("marriage", "wedding"))
 
 
 def _misc_goals(fs, review_on):
     goals = sorted((g for g in _goals(fs)
                     if not _education_stage(g.get("goal_name"))
-                    and not any(w in str(g.get("goal_name", "")).lower() for w in NAMED_GOAL_WORDS)),
+                    and str(g.get("goal_name", "")).strip().lower() != "retirement"),
                    key=lambda g: g.get("target_year") or 0)
     rows = []
     for g in goals:
@@ -1481,6 +1453,10 @@ def _misc_goals(fs, review_on):
         margin = reached - target
         comment = "Fund this goal only from its own instalments, so the education and retirement pots stay intact."
         redirect_label, redirect_to = f"From {year} the instalment redirects to", "Retirement corpus"
+        if _is_wedding(g.get("goal_name")):
+            comment = "Keep the funds for this wedding separate from other family goals."
+        if not any(s.get("type") in SIP_KINDS for s in g.get("funded_from") or [] if isinstance(s, dict)):
+            redirect_label, redirect_to = "Monthly instalments", "None allocated"
         if str(g.get("goal_name") or "").strip().lower().startswith("loan closure"):
             redirect_label = f"Loan payoff at retirement in {year}"
             redirect_to = "Funding shortfall" if _number(g.get("corpus_gap")) > 0 else "Funded"
@@ -1539,8 +1515,6 @@ def adapt(final_state, review_on=None, advisor=None):
     values.update(_fds(fs))
     values.update(_education(fs, "ug"))
     values.update(_education(fs, "pg"))
-    marriage = _marriage(fs, review_on)
-    values.update(marriage)
     ssy = _ssy(fs, review_on)
     values.update(ssy)
     values.update(_retirement(fs, review_on))
@@ -1562,7 +1536,7 @@ def adapt(final_state, review_on=None, advisor=None):
         other_loan=len(loans) > 1,
         protection_detail=has_term,
         education=bool(values.get("ug") or values.get("pg")),
-        marriage=bool(marriage),
+        marriage=False,  # Render each wedding through the repeating goal slides.
         ssy=bool(ssy),
         **scheme_include,
     )

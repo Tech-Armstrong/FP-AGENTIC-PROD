@@ -58,6 +58,8 @@ interface FinancialSummary {
   monthly_salary: number;
   monthly_expenses_excl_emis: number;
   "other_income(rental/interest/other)": number;
+  cash_at_bank?: number | null;
+  bank_cash?: { total: number; investable: number; warnings: string[]; errors: string[] };
   lump_sum_available: number;
   emergency_fund_maintained: number;
   miscellaneous_kids_education_expenses_monthly: number;
@@ -99,6 +101,7 @@ interface ClientDetail {
       ulips: { policy_name: string; commencement_date: string; annual_premium: number; premium_payment_term: number; policy_term: number; maturity_value: number; maturity_year: number; linked_goal: string }[];
       lic_policies: { policy_name: string; commencement_date: string; annual_premium: number; premium_payment_term: number; policy_period: number; maturity_value: number; linked_goal: string }[];
     };
+    goal_warnings?: string[];
     financial_goals: { goal_name: string; capital_required_today: number; target_year: number }[];
     liabilities: { type: string; outstanding_balance: number; emi_amount: number; interest_rate: number }[];
     education_planning: {
@@ -119,6 +122,10 @@ interface ClientDetail {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function cashAmount(n?: number | null) {
+  return n == null ? "Not provided" : n === 0 ? "\u20b90" : inr(n);
+}
 
 function inr(n: number | null | undefined): string {
   if (!n) return "—";
@@ -1154,7 +1161,9 @@ export function ClientsDashboard() {
 
   const totalInvestments = epfVal + ppfVal + npsVal + ulipVal + mfVal + eqVal + fdVal + reVal + reitVal + pmsVal + bondVal + esopVested;
   const totalLiabilities = (detail?.client_data?.liabilities ?? []).reduce((s, l) => s + l.outstanding_balance, 0);
-  const netWorth = totalInvestments - totalLiabilities;
+  const bankCash = fs?.bank_cash;
+  const totalAssets = totalInvestments + (bankCash?.total ?? fs?.cash_at_bank ?? 0);
+  const netWorth = totalAssets - totalLiabilities;
 
   const salary     = fs?.monthly_salary ?? 0;
   const otherInc   = fs?.["other_income(rental/interest/other)"] ?? 0;
@@ -1240,7 +1249,7 @@ export function ClientsDashboard() {
     const preview = (activePlanSummary?.marriage_goals_preview ?? []) as MarriageGoalRow[];
     if (preview.length) return preview;
     return (goals ?? [])
-      .filter(g => /marriage/i.test(g.goal_name))
+      .filter(g => /marriage|wedding/i.test(g.goal_name))
       .map(g => ({
         goal_name: g.goal_name,
         child_name: g.goal_name.replace(/\s+Marriage$/i, "").trim() || g.goal_name,
@@ -1472,6 +1481,10 @@ export function ClientsDashboard() {
                   </div>
                   <div className="flex gap-8">
                     <div>
+                      <p className="text-xs font-medium text-muted-foreground">Total assets</p>
+                      <p className="figure mt-1 text-lg font-semibold text-heading">{inr(totalAssets)}</p>
+                    </div>
+                    <div>
                       <p className="text-xs font-medium text-muted-foreground">Total investments</p>
                       <p className="figure mt-1 text-lg font-semibold text-heading">{inr(totalInvestments)}</p>
                     </div>
@@ -1511,10 +1524,20 @@ export function ClientsDashboard() {
                       />
                     </div>
                   </Metric>
-                  <Metric label="Lump sum available" value={inr(fs?.lump_sum_available)} />
-                  <Metric label="Emergency fund" value={inr(fs?.emergency_fund_maintained)} />
+                  <Metric label="Cash at bank" value={cashAmount(fs?.cash_at_bank)} />
+                  <Metric label="Investable cash" value={cashAmount(bankCash?.investable ?? fs?.lump_sum_available)} />
+                  <Metric label="Emergency fund" value={cashAmount(fs?.emergency_fund_maintained)} />
                   <Metric label="Annual vacation" value={inr(fs?.annual_vacation_expenses)} />
                 </div>
+                {(detail?.client_data?.goal_warnings?.length || bankCash?.errors.length || bankCash?.warnings.length) ? (
+                  <div className="mt-4 space-y-1.5">
+                    {detail?.client_data?.goal_warnings?.map(message => (
+                      <p key={message} role="alert" className="text-xs text-amber-800 dark:text-amber-200">{message}</p>
+                    ))}
+                    {bankCash?.errors.map(message => <p key={message} role="alert" className="text-xs text-red-700 dark:text-red-300">{message}</p>)}
+                    {bankCash?.warnings.map(message => <p key={message} className="text-xs text-amber-800 dark:text-amber-200">{message}</p>)}
+                  </div>
+                ) : null}
               </section>
 
               {/* Portfolio chart */}

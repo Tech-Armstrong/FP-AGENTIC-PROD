@@ -1,8 +1,9 @@
 """
 Financial Planning API
 ======================
-FastAPI server that fetches client records from Airtable and returns
-structured client data for the Next.js dashboard.
+FastAPI server that fetches client records and returns structured client data
+for the Next.js dashboard. The records come from Airtable or, with
+CLIENT_STORE=postgres, from the Postgres store (plan 0019, postgres_store.py).
 """
 
 import os
@@ -14,10 +15,12 @@ from pathlib import Path
 
 _BACKEND_DIR = Path(__file__).resolve().parent
 _BACKEND_SHARED = _BACKEND_DIR.parent / "backend"
-for _path in (_BACKEND_DIR, _BACKEND_SHARED):
+for _path in (_BACKEND_DIR.parent, _BACKEND_DIR, _BACKEND_SHARED):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from Financial_Planning.cash import bank_cash
+from financial_goals import read_financial_goals
 from stdio_utf8 import force_utf8_stdio  # noqa: E402
 
 force_utf8_stdio()
@@ -64,6 +67,11 @@ AIRTABLE_HEADERS = {
     "Authorization": f"Bearer {AIRTABLE_TOKEN}",
     "Content-Type":  "application/json",
 }
+
+# ── Client store: airtable (default) or postgres (plan 0019) ─────────────────
+CLIENT_STORE = os.getenv("CLIENT_STORE", "airtable").strip().lower() or "airtable"
+if CLIENT_STORE not in ("airtable", "postgres"):
+    raise RuntimeError(f"CLIENT_STORE must be 'airtable' or 'postgres', not {CLIENT_STORE!r}")
 
 
 @asynccontextmanager
@@ -532,29 +540,7 @@ def airtable_record_to_client_data(fields: dict) -> dict:
         })
 
     # ── 13. Financial goals ──────────────────────────────────────────────────
-    GOAL_COLUMN_MAP = {
-        "home purchase - residential": ("capital_required_for_home_purchase", "target_year_home_purchase"),
-        "real estate":                 ("capital_required_real_estate",       "target_year_real_estate"),
-        "car":                         ("capital_required_car",               "target_year_car"),
-        "vaccation":                   ("capital_required_vaccation",         "target_year_vaccation"),
-        "other goal":                  ("capital_required_other_goal",        "target_year_other_goal"),
-    }
-    financial_goals  = []
-    raw_goals_field  = fields.get("other_financial_goals", "")
-    goal_labels      = raw_goals_field if isinstance(raw_goals_field, list) else [g.strip() for g in str(raw_goals_field).split(",") if g.strip()]
-    other_goal_name  = _s("other_goal_name")
-    for goal_label in goal_labels:
-        cap_col, yr_col = GOAL_COLUMN_MAP.get(goal_label.lower(), (None, None))
-        if cap_col:
-            cap = _f(cap_col)
-            yr  = _i(yr_col)
-            if cap and yr:
-                display_name = other_goal_name if goal_label.lower() == "other goal" and other_goal_name else goal_label
-                financial_goals.append({
-                    "goal_name":              display_name,
-                    "capital_required_today": cap,
-                    "target_year":            yr,
-                })
+    financial_goals, goal_warnings = read_financial_goals(fields)
 
     # ── 14. Life insurance ───────────────────────────────────────────────────
     life_insurance = []
@@ -630,6 +616,7 @@ def airtable_record_to_client_data(fields: dict) -> dict:
             "monthly_salary":                                _f("current_salary"),
             "monthly_expenses_excl_emis":                    _f("current_monthly_expsenses"),
             "other_income(rental/interest/other)":           _f("other_income"),
+            "cash_at_bank":                                  _f("cash_at_bank", None),
             "lump_sum_available":                            _f("lumpsum_kept_aside"),
             "miscellaneous_kids_education_expenses_monthly": _f("miscellaneous_expenses"),
             "annual_vacation_expenses":                      _f("current_annual_vaction_expenses"),
@@ -655,10 +642,17 @@ def airtable_record_to_client_data(fields: dict) -> dict:
         "other_investments": [],
     }
 
+    summary = investment_details["financial_summary"][0]
+    summary["bank_cash"] = bank_cash({
+        "cash_at_bank": fields.get("cash_at_bank"),
+        "lump_sum_available": fields.get("lumpsum_kept_aside"),
+        "emergency_fund_maintained": fields.get("emergency_fund"),
+    })
     return {
         "client_data":        client_data_block,
         "investment_details": investment_details,
         "financial_goals":    financial_goals,
+        "goal_warnings":      goal_warnings,
         "liabilities":        liabilities,
         "education_planning": education_planning,
         "life_insurance":     life_insurance,
@@ -724,17 +718,12 @@ def apply_retirement_rate_overrides(
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "client_store": CLIENT_STORE}
 
 
 @app.get("/clients")
 def list_clients():
-    records = fetch_all_airtable_records()
-    clients = [
-        {"record_id": rec["id"], "name": rec.get("fields", {}).get("Name", f"Record {rec['id']}")}
-        for rec in records
-    ]
-    return {"clients": clients}
+    return {"clients": store_list_clients()}
 
 
 def _require_airtable_token() -> None:
@@ -770,24 +759,64 @@ def patch_airtable_record(record_id: str, fields: dict) -> dict:
     return resp.json().get("fields", {})
 
 
+# Store dispatch. Both stores return Airtable-shaped `fields`, so
+# airtable_record_to_client_data and everything after it is store-agnostic.
+
+def _postgres_call(fn, *args):
+    import postgres_store
+
+    try:
+        return fn(postgres_store, *args)
+    except postgres_store.ClientNotFound as exc:
+        raise HTTPException(status_code=404, detail="Client record not found") from exc
+    except postgres_store.StoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail=f"Client database unavailable: {exc}") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def store_list_clients() -> list[dict]:
+    if CLIENT_STORE == "postgres":
+        return _postgres_call(lambda s: s.list_clients())
+    return [
+        {"record_id": rec["id"], "name": rec.get("fields", {}).get("Name", f"Record {rec['id']}")}
+        for rec in fetch_all_airtable_records()
+    ]
+
+
+def store_get_fields(record_id: str) -> dict:
+    if CLIENT_STORE == "postgres":
+        return _postgres_call(lambda s, rid: s.get_fields(rid), record_id)
+    return fetch_airtable_record_fields(record_id)
+
+
+def store_patch_fields(record_id: str, fields: dict) -> None:
+    if CLIENT_STORE == "postgres":
+        _postgres_call(lambda s, rid, f: s.patch_fields(rid, f), record_id, fields)
+    else:
+        patch_airtable_record(record_id, fields)
+
+
 @app.get("/clients/{record_id}")
 def get_client_data(record_id: str):
-    _require_airtable_token()
-    fields = fetch_airtable_record_fields(record_id)
+    if CLIENT_STORE == "airtable":
+        _require_airtable_token()
+    fields = store_get_fields(record_id)
     client_payload = airtable_record_to_client_data(fields)
     return {"record_id": record_id, "client_data": client_payload}
 
 
 @app.patch("/clients/{record_id}")
 def patch_client_data(record_id: str, body: ClientPatchRequest):
-    _require_airtable_token()
+    if CLIENT_STORE == "airtable":
+        _require_airtable_token()
     try:
         validated_fields = validate_client_patch_fields(body.fields)
     except ClientPatchValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    patch_airtable_record(record_id, validated_fields)
-    fields = fetch_airtable_record_fields(record_id)
+    store_patch_fields(record_id, validated_fields)
+    fields = store_get_fields(record_id)
     client_payload = airtable_record_to_client_data(fields)
     return {"record_id": record_id, "client_data": client_payload}
 
@@ -857,13 +886,11 @@ def run_financial_plan(req: FinancialPlanRequest):
     """
     import traceback
 
-    resp = http_requests.get(f"{AIRTABLE_URL}/{req.record_id}", headers=AIRTABLE_HEADERS)
-    if resp.status_code == 404:
-        raise HTTPException(status_code=404, detail="Client record not found in Airtable")
-    if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Airtable error: {resp.text}")
-    fields = resp.json().get("fields", {})
+    fields = store_get_fields(req.record_id)
     client_payload = airtable_record_to_client_data(fields)
+    cash_errors = client_payload["investment_details"]["financial_summary"][0]["bank_cash"]["errors"]
+    if cash_errors:
+        raise HTTPException(status_code=422, detail=" ".join(cash_errors))
     if req.education_targets:
         by_name = {t.name_of_kid: t for t in req.education_targets}
         for row in client_payload.get("education_planning", []):

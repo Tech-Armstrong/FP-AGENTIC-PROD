@@ -62,7 +62,7 @@ Python version is **not pinned** in-repo; LangChain 1.x typically needs 3.10+.
 
 - **Azure OpenAI** — chat agent: `AZURE_OPENAI_*` (aliases `AZURE_API_*` in `agent/main.py`); planning LLM nodes: `AZURE_API_*` in `Financial_Planning/Nodes/agentic_nodes.py`; direct Next chat: `AZURE_API_*` in `app/api/copilotkit/route.ts`
 - **Tavily** — `searchInternet` in chat (the planning workflow does not call it)
-- **Airtable** — client records via `backend/airtable_main.py`
+- **Client records** — Airtable (default) or Postgres, chosen by `CLIENT_STORE` in `backend-airtable/main.py` (plan 0019). Postgres mode reads the normalised schema in `backend/db/schema.sql` through `backend-airtable/postgres_store.py`, which rebuilds the Airtable-shaped `fields` dict, so `airtable_record_to_client_data` and everything after it is unchanged. Data is loaded with `backend/db/import_airtable.py` (plan 0018).
 
 ---
 
@@ -320,6 +320,44 @@ Deterministic, pure Python (no LangGraph, LLM or I/O). Implements `Armstrong_Cap
 
 ## 7. Data flow and state management
 
+### One-time goals in Airtable
+
+`backend-airtable/financial_goals.py` reads the populated amount and target year
+for each home purchase, real estate purchase, car, one-time vacation and custom goal.
+The optional `other_financial_goals` selector is used only to flag mismatches.
+Both spellings of vacation are accepted. Recurring vacation spending stays in monthly
+expenses and does not create a separate savings goal.
+
+Use `other_goal_name`, `capital_required_other_goal` and `target_year_other_goal`
+for the first custom goal. To record another goal, add the same three fields with
+a common suffix such as `_2`. The name is text, the amount is in rupees today
+and the year is a whole number. Additional numbered sets can be sparse.
+The dashboard and plan review flag incomplete, past, duplicate and conflicting entries.
+The planner counts identical names, amounts and years once. An unnamed custom goal
+with an amount and year is flagged and shown as Other Goal.
+
+Each wedding and other custom goal has its own PowerPoint funding slide. The opening
+summary groups goals into three rows. The road map lists individual goals.
+
+### Bank cash and funding
+
+The Airtable service maps three INR amounts through `Financial_Planning/cash.py`.
+Enter the balance once in `cash_at_bank`, excluding FDs and other separately listed assets.
+Within that balance, `lumpsum_kept_aside` is the amount authorized for investment and
+`emergency_fund` is the protected reserve. The dashboard and deck include the bank
+balance in assets. Only the investment amount enters the liquid pool. The reserve
+determines emergency coverage on new Airtable plans. Any other bank cash remains unassigned.
+
+An explicit zero is a known balance. A blank balance triggers a warning and only the
+declared investment amount counts as known cash. On legacy records, verify the reserve
+is separate from this amount. Negative values and allocations exceeding a known balance
+block plan generation. Verify old earmarks before populating fields and regenerate the plan
+to update a saved presentation.
+
+Run `python backend-airtable/add_cash_field.py` from the project root to check the
+configured table using the project environment. Add `--apply` to create the numeric
+column when absent. This requires schema access and does not write client data.
+
 ```
 Airtable record
     → GET /clients/{id} (dashboard load, cached in React `detail`)
@@ -413,6 +451,9 @@ Airtable record
 | File | Role |
 |------|------|
 | `backend/airtable_main.py` | Airtable CRUD mapping, `/financial-plan/run`, RSU routes |
+| `backend-airtable/postgres_store.py` | Postgres client store (`CLIENT_STORE=postgres`): list, rebuild Airtable-shaped fields, PATCH whitelist writes. Mapper slot limits apply: 3 children, 3 FDs, 2 home loans, 3 LIC, 2 ULIPs, 1 car/personal loan, 1 bond, 1 spouse FD/bond |
+| `backend/db/schema.sql` | Postgres schema: normalised tables, audit log, `client_code`, `client_overview` view |
+| `backend/db/import_airtable.py` | Airtable (API or CSV) → Postgres importer; see `backend/db/README.md` |
 | `backend/financial_plan_runner.py` | Invoke workflow, build `summary` |
 | `backend/rsu_market.py` | Parquet RSU/FX cache |
 | `backend/stdio_utf8.py` | Windows UTF-8 stdout fix |
@@ -460,7 +501,10 @@ Airtable record
 | `LANGGRAPH_AGENT_PORT` | Chat agent bind | Default `8000` |
 | `NEXT_PUBLIC_LANGGRAPH_AGENT_ID` | CopilotKit | Must match `dashboard_agent` |
 | `FASTAPI_BASE_URL`, `FASTAPI_PORT` | Dashboard + proxies | Default `8001` |
-| `AIRTABLE_BASE_ID`, `AIRTABLE_TABLE`, `AIRTABLE_TOKEN` | Client data | Airtable PAT |
+| `AIRTABLE_BASE_ID`, `AIRTABLE_TABLE`, `AIRTABLE_TOKEN` | Client data (Airtable mode), importer `--api` | Airtable PAT |
+| `CLIENT_STORE` | Client data | `airtable` (default) or `postgres` |
+| `DATABASE_URL` | Postgres mode, importer | e.g. `postgresql://user:pass@localhost:5432/fp_clients` |
+| `PAN_ENCRYPTION_KEY` | Postgres mode, importer | pgcrypto key for `clients.pan_ciphertext`; PAN is not stored or shown without it |
 | `DECK_COMMENTARY_MODE` | Download PPT | `llm` (default) — LLM-written deck commentary via deepagents (§5.6), uses `AZURE_API_*`; or `template` (no LLM) |
 | `DECK_COMMENTARY_TIMEOUT` | Download PPT, `llm` mode | Seconds for the whole commentary step incl. one retry; default `90`, then template fallback |
 | `NODE_ENV=production` | `next build` | Standard Next |
@@ -501,8 +545,8 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| `GET` | `/health` | — | `{ status: "ok" }` |
-| `GET` | `/clients` | — | `{ clients: [...] }` |
+| `GET` | `/health` | — | `{ status: "ok", client_store: "airtable" \| "postgres" }` |
+| `GET` | `/clients` | — | `{ clients: [{ record_id, name, client_code? }] }` (`record_id` is the Airtable record id, or `clients.id` UUID in Postgres mode; `client_code` only in Postgres mode) |
 | `GET` | `/clients/{record_id}` | — | `{ record_id, client_data }` |
 | `PATCH` | `/clients/{record_id}` | `{ fields: { ... } }` spouse + education destination whitelist | `{ record_id, client_data }` (re-fetched after Airtable PATCH) |
 | `POST` | `/financial-plan/run` | `{ record_id, education_targets?, interactive_goal_order?: bool, overrides?: PlanOverrides }` (rates → investments; `rsu_growth_rate` → `investment_details.rsu_growth_rate`; `retirement_age` / `desired_monthly_annuity` → `client_data`) | `{ ok: true, summary: {...}, workflow_state: {...} }`; with `interactive_goal_order: true` and ≥ 2 goals `{ ok: true, status: "awaiting_goal_order", thread_id, goals: [{ goal_key, goal_name, target_year, target_corpus, corpus_needed, priority_score, suggested_rank, mostly_funded }], note }`; 422 when monthly household expenses are blank in Airtable; or HTTP error |
@@ -607,6 +651,8 @@ Set repo-root `.env` from `.env.example` (`AIRTABLE_*`, `AZURE_OPENAI_*` for cha
 | Chat connection refused | Agent not on :8000 | Start `agent/main.py`; check `LANGGRAPH_AGENT_URL` |
 | `agent not found` | ID mismatch | Align `dashboard_agent` in `layout.tsx`, `route.ts`, `main.py` |
 | Dashboard empty / 502 | :8001 down or bad `AIRTABLE_TOKEN` | Start `airtable_main.py`; fix token/base |
+| Dashboard empty / 429 from Airtable | Airtable plan's monthly API limit reached (`PUBLIC_API_BILLING_LIMIT_EXCEEDED`) | Wait for reset / upgrade, or switch to `CLIENT_STORE=postgres` |
+| Dashboard 503 "Client database unavailable" | `CLIENT_STORE=postgres` but Postgres down, `DATABASE_URL` wrong, or `psycopg` missing | Start Postgres; fix `DATABASE_URL`; `pip install -r backend/requirements.txt` |
 | Make plan 503 | LangGraph not in backend venv | `pip install -r backend/requirements.txt` |
 | Make plan 500 | Azure missing for `agentic_nodes` | Set `AZURE_API_*` in `.env` |
 | Plan gone after refresh | No persistence | Re-run Make plan |

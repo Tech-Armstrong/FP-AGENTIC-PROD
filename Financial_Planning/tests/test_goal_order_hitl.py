@@ -265,3 +265,42 @@ def test_runner_expires_abandoned_sessions(wf, monkeypatch):
     with pytest.raises(runner.PlanSessionNotFound):
         runner.resume_financial_plan(paused["thread_id"], [g["goal_key"] for g in paused["goals"]])
     assert wf.pending_goal_order(paused["thread_id"]) is None
+
+
+def test_airtable_goals_reach_priority_prompt_and_individual_slides(wf, monkeypatch):
+    from datetime import date
+    from io import BytesIO
+    from xml.etree import ElementTree
+    from zipfile import ZipFile
+    from Financial_Planning.PPTX_Migration.deck import build_deck
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "backend-airtable"))
+    from main import airtable_record_to_client_data
+
+    year = date.today().year
+    data = airtable_record_to_client_data(dict(
+        Name="Test", dob="1990-01-01", desired_retirement_age=48,
+        current_salary=120000, current_monthly_expsenses=85000,
+        current_annual_vaction_expenses=370000, mutual_fund_current_value=2500000,
+        capital_required_car=1500000, target_year_car=year + 4,
+        other_goal_name="Brother/Sister's Marriage", capital_required_other_goal=1500000,
+        target_year_other_goal=year, other_goal_name_2="Second Wedding",
+        capital_required_other_goal_2=100000, target_year_other_goal_2=year + 6,
+        other_goal_name_3="Post-Retirement Travels", capital_required_other_goal_3=200000,
+        target_year_other_goal_3=year + 13, target_year_real_estate=year + 3))
+    data["client_data"]["desired_monthly_annuity"] = 50000
+    paused = wf.start_interactive_workflow(data, "misc-goals")
+    keys = {g["goal_name"]: g["goal_key"] for g in paused["goals"]}
+    order = ["Brother/Sister's Marriage", "Car", "Second Wedding", "Post-Retirement Travels", "Retirement"]
+    assert set(keys) == set(order)
+    state = wf.resume_interactive_workflow("misc-goals", [keys[n] for n in order])["state"]
+    assert "Real Estate" in runner.summarize_plan_state(state)["goal_warnings"][0]
+    deck = build_deck(state, pdf=False, commentary="template")
+    with ZipFile(BytesIO(deck.pptx)) as archive:
+        slides = [" ".join(t.text or "" for t in ElementTree.fromstring(archive.read(k)).iter()
+                           if t.tag.endswith("}t"))
+                  for k in archive.namelist() if k.startswith("ppt/slides/slide") and k.endswith(".xml")]
+    for name in order[:-1]:
+        assert sum(name + " THE TARGET" in s for s in slides) == 1
+    assert any(f"{year} Brother/Sister's Marriage THE TARGET" in s for s in slides)
+    assert not any("Kid's Marriage" in s or "Combined cost today" in s for s in slides)

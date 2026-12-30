@@ -21,3 +21,5 @@ babel==2.18.0
 numpy==2.4.6
 # Goal Based Planning deck renderer (FP-PPT-AI-NEW) edits the PPTX XML directly.
 lxml==6.1.1
+# Postgres client store (backend/db): importer now, API later (plan 0018).
+psycopg[binary]==3.3.4

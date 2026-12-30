@@ -349,3 +349,38 @@ def test_deck_row_legacy_state_without_strategy_key():
     assert "prepayment_schedule" not in row
     assert row["emi_topup"] == "₹12,000 a month"
     assert row["comment"].startswith("At 9%, prepaying ₹2.0 L now and adding about ₹12,000 a month closes")
+
+
+def test_bank_cash_through_retirement_and_ppt(workflow_module):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from xml.etree import ElementTree
+    from Financial_Planning.PPTX_Migration.deck import build_deck
+
+    client = two_loan_client()
+    client["financial_goals"] = []
+    client["liabilities"] = []
+    client["client_data"].update(retirement_age=55, desired_monthly_annuity=60000)
+    inv = client["investment_details"]
+    inv["fixed_deposits"] = []
+    inv["retirement_investments"]["epf"] = []
+    inv["financial_summary"][0].update(
+        monthly_expenses_excl_emis=232000, annual_vacation_expenses=0,
+        cash_at_bank=7000000, lump_sum_available=5600000, emergency_fund_maintained=1392000)
+    state = workflow_module.run_financial_plan_workflow(client)
+    assert state["monthly_surplus"] == 68000
+    assert state["liquid_pool"] == 5600000
+    assert state["term_insurance_summary"]["liquidable_assets"] == 5600000
+    assert adapter._assets(state)["assets"] == {"cash_at_bank": {"amount": 7000000}}
+    assert adapter._cashflow(state, date.today())["emergency_reserve"] == "6 months"
+    goals = state["optimal_goal_allocation"]["goals"]
+    invested = [f for g in goals if g["goal_name"] == "Retirement"
+                for f in g["funded_from"] if f.get("principal_used_today")]
+    assert sum(f["principal_used_today"] for f in invested) == pytest.approx(5600000)
+    assert sum(f["fv_contribution"] for f in invested) > 5600000
+    deck = build_deck(state, pdf=False, commentary="template")
+    with ZipFile(BytesIO(deck.pptx)) as archive:
+        slides = [" ".join(t.text or "" for t in ElementTree.fromstring(archive.read(k)).iter()
+                           if t.tag.endswith("}t"))
+                  for k in archive.namelist() if k.startswith("ppt/slides/slide") and k.endswith(".xml")]
+    assert any("Cash at Bank" in s and "70.0 L" in s for s in slides)

@@ -18,6 +18,7 @@ What this file contains and processes:
 """
 
 # basic calculations nodes: calculate age, add_goals, asset_basket_classification, calculate_total_asset_value, calculate_fixed_assets_value, calculate_asset_percentages_and_ratios, invest_monthly_surplus
+from Financial_Planning.cash import bank_cash
 from Financial_Planning.Models.client_data_state import ClientState
 from Financial_Planning.Utilities.utility_functions import (
     fv_monthly,
@@ -537,6 +538,16 @@ def asset_basket_classification(state: ClientState):
                 
                 asset_id += 1
     
+    summary = asset_basket.get("financial_summary") or [{}]
+    cash = bank_cash(summary[0] if isinstance(summary, list) else summary)
+    if cash["errors"]:
+        raise ValueError(" ".join(cash["errors"]))
+    if cash["total"]:
+        liquid_assets.append({"cash_at_bank": {
+            "current_value": cash["total"], "investable": cash["investable"],
+            "asset_id": asset_id, "asset_tag": "liquid_asset",
+        }})
+
     classification={
         'retirement_assets': retirement_assets,
         'liquid_assets': liquid_assets,
@@ -648,7 +659,9 @@ def calculate_liquid_asset_value(state: ClientState):
         asset_value = None
         value_key_used = None
         
-        for key in VALUE_KEYS:
+        # Only explicitly earmarked cash can fund goals, insurance offsets or loans.
+        keys = ("investable",) if asset_type == "cash_at_bank" else VALUE_KEYS
+        for key in keys:
             value = asset_data.get(key)
             if value is not None and isinstance(value, (int, float)) and value > 0:
                 asset_value = float(value)
@@ -818,6 +831,8 @@ def calculate_asset_percentages_and_ratios(state: ClientState):
     def get_liquid_value(asset):
         key = list(asset.keys())[0]
         val = asset[key]
+        if key == 'cash_at_bank':
+            return val['current_value']
         if key == 'fixed_deposits':
             return float(val.get('principal_amount') or 0)
         if key == 'mutual_funds':
@@ -911,7 +926,7 @@ def calculate_asset_percentages_and_ratios(state: ClientState):
             # Equity portion considered market linked
             market_linked_redeemable += get_retirement_value(a) * (1 - annuity_pct)
     # Deposits are liquid in the funding pool but earn fixed income.
-    deposits = sum(get_liquid_value(a) for a in liquid_assets if 'fixed_deposits' in a)
+    deposits = sum(get_liquid_value(a) for a in liquid_assets if 'fixed_deposits' in a or 'cash_at_bank' in a)
     fixed_income_and_real_estate += deposits
     market_linked_redeemable += liquid_total - deposits
     

@@ -126,7 +126,7 @@ def _build_marriage_goals_preview(state: dict, client_payload: dict) -> list[dic
         if not isinstance(goal, dict):
             continue
         goal_name = str(goal.get("goal_name", "")).strip()
-        if not goal_name.endswith("Marriage"):
+        if not any(word in goal_name.lower() for word in ("marriage", "wedding")):
             continue
         child_name = goal_name.rsplit(" ", 1)[0]
         rows.append(
@@ -147,7 +147,7 @@ def _build_marriage_goals_preview(state: dict, client_payload: dict) -> list[dic
         if not isinstance(g, dict):
             continue
         goal_name = str(g.get("goal_name", ""))
-        if "marriage" not in goal_name.lower():
+        if not any(word in goal_name.lower() for word in ("marriage", "wedding")):
             continue
         child_name = goal_name.rsplit(" ", 1)[0] if goal_name.lower().endswith("marriage") else goal_name
         rows.append(
@@ -927,8 +927,19 @@ def summarize_plan_state(state: dict) -> dict:
                     }
                 )
 
+    financial = (cd.get("investment_details") or {}).get("financial_summary") or [{}]
+    summary = financial[0] if isinstance(financial, list) else financial
+    cash = summary.get("bank_cash") or {}
+    cash_warnings = list(cash.get("warnings") or [])
+    remaining = float(_last_num(oga.get("ending_liquid_pool")) or 0) if isinstance(oga, dict) else 0
+    remaining -= float((state.get("optimal_loan_allocation") or {}).get("allocated_lump_sum") or 0)
+    if cash.get("investable") and remaining >= 1:
+        cash_warnings.append("The liquid pool includes bank cash and still has unused funds. Review the allocation.")
+
     return {
         "client_name": name,
+        "bank_cash_warnings": cash_warnings,
+        "goal_warnings": cd.get("goal_warnings") or [],
         "monthly_surplus": state.get("monthly_surplus"),
         "cashflow_warning": _cashflow_warning(state),
         "deficit_reserve": {

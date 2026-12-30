@@ -129,7 +129,7 @@ function makeFetch(detail: unknown) {
   });
 }
 
-describe("ClientsDashboard medical insurance (Overview tab)", () => {
+describe("ClientsDashboard financial overview", () => {
   beforeEach(() => {
     vi.stubGlobal(
       "matchMedia",
@@ -180,6 +180,23 @@ describe("ClientsDashboard medical insurance (Overview tab)", () => {
     // Coverage is formatted via the dashboard's inr() helper.
     expect(screen.getByText("₹5.00L")).toBeTruthy();
     expect(screen.getByText("₹10.00L")).toBeTruthy();
+  });
+
+  it("includes bank cash in net worth once and separates investment cash", async () => {
+    const detail = makeDetail([]);
+    Object.assign(detail.client_data.investment_details, {
+      financial_summary: [{
+        cash_at_bank: 7000000, lump_sum_available: 5600000, emergency_fund_maintained: 1400000,
+        bank_cash: { total: 7000000, investable: 5600000, warnings: [], errors: [] },
+      }],
+    });
+    vi.stubGlobal("fetch", makeFetch(detail));
+    render(<ClientsDashboard />);
+    fireEvent.click(await screen.findByRole("button", { name: "Jane Doe" }));
+    expect((await screen.findByText("Cash at bank")).nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Net worth").nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Total assets").nextElementSibling?.textContent).toContain("70.00L");
+    expect(screen.getByText("Investable cash").nextElementSibling?.textContent).toContain("56.00L");
   });
 
   it("hides the Medical Insurance section when there are no policies", async () => {
