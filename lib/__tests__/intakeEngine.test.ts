@@ -174,3 +174,55 @@ describe("profile progress", () => {
     expect(loans()).toMatchObject({ pct: 100, missingRequired: 0 });
   });
 });
+
+describe("marriage and custom goals", () => {
+  const kids = { has_kids: "Yes", is_kids: "1", child_1_name: "Sera", child_1_dob: "2021-04-05", child_1_gender: "Female" };
+
+  it("asks for a child's marriage cost and year once planned, from the legal age", () => {
+    let v = set({}, { ...kids, dob: "1987-01-01", desired_retirement_age: "50" });
+    expect(keys(v)).toContain("child_1_plan_marriage");
+    expect(keys(v)).not.toContain("child_1_marriage_cost");
+    v = set(v, { child_1_plan_marriage: "Yes", child_1_marriage_cost: "2500000", child_1_marriage_year: "2045" });
+    const year = visibleFields(v, "advisor").find((f) => f.key === "child_1_marriage_year")!;
+    expect(year.min).toBe(2039);
+    expect(fieldError(year, "2045")).toBeNull(); // after the client's 2037 retirement
+    expect(collect(v, "advisor")).toMatchObject({ child_1_marriage_cost: 2500000, child_1_marriage_year: 2045 });
+  });
+
+  it("takes several custom goals and offers all goals as earmarks", () => {
+    const v = set({}, {
+      ...kids, child_1_plan_marriage: "Yes", other_financial_goals: ["Other goal"], no_other_goals: "2",
+      other_goal_name: "Boat", other_goal_name_2: "Sabbatical", has_lic: "Yes", no_lic_policies: "1",
+    });
+    expect(keys(v)).toEqual(expect.arrayContaining(["capital_required_other_goal", "capital_required_other_goal_2"]));
+    expect(keys(v)).not.toContain("other_goal_name_3");
+    const earmark = visibleFields(v, "advisor").find((f) => f.key === "lic_policy_1_linked_goal_name")!;
+    expect(earmark.options).toEqual(["Retirement", "Sera Marriage", "Boat", "Sabbatical"]);
+  });
+
+  it("reads saved goals back, including Vacation and a second car", () => {
+    const goal = (goal_name: string, target_year: number, child_slot?: number) =>
+      ({ goal_name, capital_required_today: 100, target_year, child_slot });
+    const v = fieldsFromClientData({
+      financial_goals: [goal("Vacation", 2030), goal("Car", 2031), goal("Car", 2036), goal("Boat", 2033), goal("Sera Marriage", 2045, 1)],
+    });
+    expect(v).toMatchObject({
+      other_financial_goals: ["Vaccation", "Car", "Other goal"], target_year_vaccation: "2030", target_year_car: "2031",
+      no_other_goals: "2", other_goal_name: "Car", target_year_other_goal: "2036", other_goal_name_2: "Boat",
+      child_1_plan_marriage: "Yes", child_1_marriage_cost: "100", child_1_marriage_year: "2045",
+    });
+  });
+});
+
+it("keeps an SSY account when the child's gender was never recorded", () => {
+  const v = fieldsFromClientData({
+    client_data: { children: [{ child_name: "Sera", airtable_slot: 1, investments: [{ type: "SUKANYA SAMRIDDHI YOJANA", current_value: 336000 }] }] },
+  });
+  expect(collect(v, "advisor")).toMatchObject({ child_1_gender: "Female", child_1_ssy_current_amount: 336000 });
+});
+
+it("lets a custom goal fall after retirement", () => {
+  const v = set({}, { dob: "1977-01-01", desired_retirement_age: "60", other_financial_goals: ["Other goal"], no_other_goals: "1" });
+  const year = visibleFields(v, "advisor").find((f) => f.key === "target_year_other_goal")!;
+  expect(fieldError(year, "2038")).toBeNull();
+});

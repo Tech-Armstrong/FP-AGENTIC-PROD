@@ -55,3 +55,26 @@ export async function PATCH(
     );
   }
 }
+
+/** An existing client saved from the intake form. */
+export async function PUT(
+  req: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params;
+  try {
+    const res = await fetch(`${FASTAPI_BASE}/clients/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(await req.json()),
+      cache: "no-store",
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      return NextResponse.json({ error: data.detail ?? `FastAPI error: ${res.status}` }, { status: res.status });
+    }
+    return NextResponse.json(data);
+  } catch (err) {
+    return NextResponse.json({ error: `Could not reach FastAPI: ${(err as Error).message}` }, { status: 502 });
+  }
+}

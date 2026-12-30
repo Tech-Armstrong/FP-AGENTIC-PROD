@@ -10,6 +10,8 @@ import os
 import sys
 import logging
 from copy import deepcopy
+from typing import Literal
+from uuid import UUID
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -32,7 +34,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.requests import Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from rsu_market import (  # noqa: E402
     get_prices_for_tickers,
@@ -149,6 +151,18 @@ class FinancialPlanCancelRequest(BaseModel):
 
 class ClientPatchRequest(BaseModel):
     fields: dict[str, str | float | int | None]
+
+
+class IntakeCreateRequest(BaseModel):
+    """A submitted /intake form. `fields` uses the Airtable column names (plan 0020)."""
+    source: Literal["advisor", "client"] = "advisor"
+    submission_key: UUID
+    fields: dict[str, str | float | int | list[str] | None] = Field(max_length=500)
+
+
+class IntakeUpdateRequest(BaseModel):
+    base_version: str
+    fields: dict[str, str | float | int | list[str] | None] = Field(max_length=500)
 
 
 class PlanOverrides(BaseModel):
@@ -769,6 +783,8 @@ def _postgres_call(fn, *args):
         return fn(postgres_store, *args)
     except postgres_store.ClientNotFound as exc:
         raise HTTPException(status_code=404, detail="Client record not found") from exc
+    except postgres_store.SaveConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except postgres_store.StoreUnavailable as exc:
         raise HTTPException(status_code=503, detail=f"Client database unavailable: {exc}") from exc
     except ValueError as exc:
@@ -803,7 +819,35 @@ def get_client_data(record_id: str):
         _require_airtable_token()
     fields = store_get_fields(record_id)
     client_payload = airtable_record_to_client_data(fields)
-    return {"record_id": record_id, "client_data": client_payload}
+    out = {"record_id": record_id, "client_data": client_payload}
+    if CLIENT_STORE == "postgres":
+        out["version"] = _postgres_call(lambda s, f: s.fields_version(f), fields)
+    return out
+
+
+def _require_postgres_to_save() -> None:
+    if CLIENT_STORE != "postgres":
+        raise HTTPException(status_code=501, detail="Saving the form needs the Postgres client store "
+                                                    "(CLIENT_STORE=postgres). Nothing was saved.")
+
+
+@app.post("/clients", status_code=201)
+def create_client_from_intake(body: IntakeCreateRequest):
+    _require_postgres_to_save()
+    fields = dict(body.fields)
+    if body.source == "client":
+        fields.pop("Relationship Manager Name", None)   # advisor-only
+    saved = _postgres_call(lambda s: s.create_client(fields, body.submission_key))
+    if body.source == "client":
+        # The shared link gets a receipt, not a handle to the record.
+        return {"status": saved["status"], "warnings": []}
+    return saved
+
+
+@app.put("/clients/{record_id}")
+def update_client_from_intake(record_id: str, body: IntakeUpdateRequest):
+    _require_postgres_to_save()
+    return _postgres_call(lambda s: s.replace_client(record_id, dict(body.fields), body.base_version))
 
 
 @app.patch("/clients/{record_id}")

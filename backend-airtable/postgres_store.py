@@ -3,16 +3,26 @@
 Reads the normalised tables in backend/db/schema.sql and rebuilds the
 Airtable-shaped `fields` dict, so airtable_record_to_client_data, the planning
 workflow and the UI work unchanged. Writes the PATCH whitelist (spouse fields,
-education destinations and streams) back to the tables.
+education destinations and streams) and whole intake-form submissions (plan 0020)
+back to the tables.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
+import sys
 import uuid
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
+
+# The importer owns the "Airtable-shaped fields -> rows" mapping; form submissions reuse it.
+_DB_DIR = str(Path(__file__).resolve().parents[1] / "backend" / "db")
+if _DB_DIR not in sys.path:
+    sys.path.append(_DB_DIR)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +59,10 @@ class ClientNotFound(LookupError):
 
 class StoreUnavailable(RuntimeError):
     pass
+
+
+class SaveConflict(RuntimeError):
+    """Saving would overwrite newer data, or drop details the form cannot show."""
 
 
 def _connect():
@@ -163,6 +177,7 @@ def _build_fields(conn, client_id) -> dict:
     overflow("children", children, MAX_CHILDREN)
     if children:
         f["is_kids"] = 1
+    child_slots = {child["id"]: n for n, child in enumerate(children[:MAX_CHILDREN], start=1)}
     for n, child in enumerate(children[:MAX_CHILDREN], start=1):
         p = f"child_{n}_"
         put(f"{p}name", child["full_name"])
@@ -276,8 +291,14 @@ def _build_fields(conn, client_id) -> dict:
 
     goals = _rows(conn, "SELECT * FROM financial_goals WHERE client_id = %(id)s ORDER BY target_year, goal_name",
                   client_id)
+    marriages = [g for g in goals if g["goal_type"] == "marriage"]
+    for g in marriages:
+        if slot := child_slots.get(g["child_id"]):
+            put(f"child_{slot}_marriage_cost", g["capital_required_today"])
+            put(f"child_{slot}_marriage_year", g["target_year"])
+    selectable = [g for g in goals if g["goal_type"] != "marriage"]
     selected_labels, other_n = [], 0
-    for g in goals:
+    for g in selectable:
         typed = TYPED_GOALS.get(g["goal_type"])
         if typed and typed[1] not in f:
             label, amount_key, year_key = typed
@@ -292,7 +313,7 @@ def _build_fields(conn, client_id) -> dict:
             put(f"target_year_other_goal{suffix}", g["target_year"])
         if g["is_selected"]:
             selected_labels.append(label)
-    if len(selected_labels) < len(goals):
+    if len(selected_labels) < len(selectable):
         f["other_financial_goals"] = selected_labels   # only when something is unticked
     goal_names = {g["id"]: g["goal_name"] for g in goals}
 
@@ -456,3 +477,193 @@ def _patch_single_row(conn, client_id, fields, *, table, where, fixed, columns):
         cols = {**fixed, **merged, "client_id": client_id}
         conn.execute(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))})",
                      list(cols.values()))
+
+
+# ── Writes (a whole intake-form submission, plan 0020) ───────────────────────
+
+MAX_RSU_COMPANIES, MAX_RSU_YEARS, MAX_OTHER_GOALS = 3, 4, 5
+# Stored for the client but not asked by the form: an edit keeps them.
+NOT_ON_FORM = ("cash_at_bank", "Vaccation_Frequency")
+_DETAIL_TABLES = ("client_cashflow", "spouses", "children", "child_education_plans", "child_savings_schemes",
+                  "market_holdings", "retirement_accounts", "fixed_income_holdings", "real_estate", "loans",
+                  "rsu_grants", "rsu_vestings", "financial_goals", "insurance_policies")
+_ROW_BOOKKEEPING = {"id", "client_id", "child_id", "grant_id", "property_id", "linked_goal_id", "created_at",
+                    "updated_at", "row_version", "display_order"}
+
+
+def fields_version(fields: dict) -> str:
+    """Fingerprint of a client's data. The form sends it back so a stale edit is refused."""
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _transform(fields: dict):
+    from import_airtable import transform
+
+    t = transform(fields, "intake-form", None)
+    if t.client["full_name"] == "Unknown":
+        raise ValueError("Name is required")
+    return t
+
+
+def _saved(conn, client_id, status: str, warnings: list[str]) -> dict:
+    code = conn.execute("SELECT client_code FROM clients WHERE id = %s", (client_id,)).fetchone()["client_code"]
+    return {"record_id": str(client_id), "client_code": code, "status": status,
+            "version": fields_version(_build_fields(conn, client_id)), "warnings": warnings}
+
+
+def _write(fn):
+    """Run one save; database checks that reject a value become ValueError (422)."""
+    import psycopg
+
+    try:
+        with _connect() as conn, conn.transaction():
+            conn.execute("SELECT set_config('app.actor', 'intake-form', true)")
+            return fn(conn)
+    except (psycopg.errors.IntegrityError, psycopg.errors.DataError) as exc:
+        if getattr(exc.diag, "constraint_name", None) == "clients_pan_hmac_key":
+            raise ValueError("Another client already has this PAN") from exc
+        raise ValueError(str(exc).splitlines()[0]) from exc
+
+
+def create_client(fields: dict, submission_key: uuid.UUID) -> dict:
+    """Create a client from the form. Repeating a submission_key returns the first client."""
+    from import_airtable import _insert, relationship_manager_id, store_pan, write_client_details
+
+    t = _transform(fields)
+
+    def save(conn):
+        # Serialise double clicks: the second request waits, then finds the first one's client.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (str(submission_key),))
+        existing = conn.execute("SELECT id FROM clients WHERE submission_key = %s", (submission_key,)).fetchone()
+        if existing:
+            return _saved(conn, existing["id"], "already_saved", [])
+        client = dict(t.client, submission_key=submission_key)
+        if t.relationship_manager:
+            client["relationship_manager_id"] = relationship_manager_id(conn, t.relationship_manager)
+        client_id = _insert(conn, "clients", client, "id")
+        store_pan(conn, client_id, t, os.getenv("PAN_ENCRYPTION_KEY") or None)
+        write_client_details(conn, client_id, t)
+        return _saved(conn, client_id, "created", t.warnings)
+
+    return _write(save)
+
+
+def replace_client(record_id: str, fields: dict, base_version: str) -> dict:
+    """Save an edited form over an existing client. SaveConflict -> 409, nothing written."""
+    from import_airtable import delete_client_details, relationship_manager_id, store_pan, write_client_details
+    from psycopg.types.json import Jsonb
+
+    client_id = _client_uuid(record_id)
+
+    def save(conn):
+        client = conn.execute("SELECT id, extra FROM clients WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
+                              (client_id,)).fetchone()
+        if client is None:
+            raise ClientNotFound(record_id)
+        current = _build_fields(conn, client_id)
+        if fields_version(current) != base_version:
+            raise SaveConflict("This client was changed after you opened the form. "
+                               "Choose Start over to load the latest details, then make your changes again.")
+        hidden = _not_on_form(conn, client_id, current)
+        if hidden:
+            raise SaveConflict("Not saved: this client has details the form cannot show (" + ", ".join(hidden)
+                               + "), and saving here would remove them.")
+
+        merged = dict(fields)
+        keep = NOT_ON_FORM + (("bond_amount_contribution",) if merged.get("bond_invested_amount") else ())
+        for key in keep:
+            if key in current:
+                merged.setdefault(key, current[key])
+        t = _transform(merged)
+        # Goals whose year has passed are left out of the plan, so the form never showed them.
+        lapsed = conn.execute(
+            "SELECT g.goal_type, g.goal_name, g.capital_required_today, g.target_year, g.recurrence, g.is_selected, "
+            "g.priority_order, k.full_name AS child_name FROM financial_goals g LEFT JOIN children k ON k.id = g.child_id "
+            "WHERE g.client_id = %s AND g.target_year < %s", (client_id, date.today().year)).fetchall()
+
+        row = dict(t.client, extra=Jsonb({**client["extra"], **t.client["extra"]}))
+        if t.relationship_manager:
+            row["relationship_manager_id"] = relationship_manager_id(conn, t.relationship_manager)
+        conn.execute(f"UPDATE clients SET {', '.join(f'{k} = %s' for k in row)} WHERE id = %s",
+                     [*row.values(), client_id])
+        store_pan(conn, client_id, t, os.getenv("PAN_ENCRYPTION_KEY") or None)
+        delete_client_details(conn, client_id)
+        write_client_details(conn, client_id, t)
+        for goal in lapsed:
+            _restore_goal(conn, client_id, goal)
+        return _saved(conn, client_id, "updated", t.warnings)
+
+    return _write(save)
+
+
+def _restore_goal(conn, client_id, goal: dict) -> None:
+    from import_airtable import _insert
+
+    goal = dict(goal)
+    child_name = goal.pop("child_name")
+    child_id = None
+    if goal["goal_type"] == "marriage":
+        child = conn.execute(
+            "SELECT k.id FROM children k LEFT JOIN financial_goals g ON g.child_id = k.id "
+            "WHERE k.client_id = %s AND k.full_name = %s AND g.id IS NULL LIMIT 1", (client_id, child_name)).fetchone()
+        if child is None:   # the child was removed or renamed, or has a new marriage goal
+            return
+        child_id = child["id"]
+    _insert(conn, "financial_goals", dict(goal, client_id=client_id, child_id=child_id))
+
+
+def _detail_rows(conn, client_id) -> dict[str, list[str]]:
+    """Every detail row's content, without ids and bookkeeping, for comparison."""
+    parents = {"child_education_plans": ("child_id", "children"), "child_savings_schemes": ("child_id", "children"),
+               "rsu_vestings": ("grant_id", "rsu_grants")}
+    out = {}
+    for table in _DETAIL_TABLES:
+        where = "client_id = %s"
+        if table in parents:
+            key, parent = parents[table]
+            where = f"{key} IN (SELECT id FROM {parent} WHERE client_id = %s)"
+        rows = []
+        for r in conn.execute(f"SELECT * FROM {table} WHERE {where}", (client_id,)):
+            row = {k: v for k, v in r.items() if k not in _ROW_BOOKKEEPING and v is not None}
+            if r.get("linked_goal_id"):
+                row.pop("linked_goal_label", None)     # shown as the goal's own name
+            if table == "retirement_accounts":         # an unlabelled account is read as the usual one
+                row.setdefault("contribution_frequency", "annual" if r["account_type"] == "ppf" else "monthly")
+                if r["account_type"] == "nps":
+                    row.pop("scheme_name", None)
+            if row.get("goal_type") not in (None, "marriage"):
+                row.pop("goal_type")                   # a second car goal is shown as a custom goal
+            if any(v != 0 for k, v in row.items() if k != "owner"):
+                rows.append(json.dumps(row, sort_keys=True, default=str))
+        out[table] = sorted(rows)
+    return out
+
+
+def _not_on_form(conn, client_id, current: dict) -> list[str]:
+    """Names of details that saving the form would lose. Empty when everything can be shown.
+
+    Rewrites the client from `current` in a savepoint, compares the rows, and rolls back.
+    """
+    import psycopg
+    from import_airtable import delete_client_details, write_client_details
+
+    hidden = []
+    before = _detail_rows(conn, client_id)
+    with conn.transaction() as probe:
+        delete_client_details(conn, client_id)
+        write_client_details(conn, client_id, _transform(current))
+        after = _detail_rows(conn, client_id)
+        for table in _DETAIL_TABLES:
+            if before[table] != after[table]:
+                hidden.append(table.replace("_", " "))
+        raise psycopg.Rollback(probe)
+    # The API can return these, but the form has fewer slots.
+    slots = lambda rx: [int(m[1]) for k in current if (m := re.fullmatch(rx, k))]  # noqa: E731
+    if max(slots(r"rsu_company_(\d+)"), default=0) > MAX_RSU_COMPANIES or \
+            max(slots(r"rsu_\d+_year_(\d+)"), default=0) > MAX_RSU_YEARS:
+        hidden.append("RSU grants")
+    if "rsu_company_1" in current and (current.get("vested_esop(s)_value") or current.get("unvested_esop(s)_value")):
+        hidden.append("ESOPs held together with RSUs")
+    if max(slots(r"other_goal_name_(\d+)"), default=0) > MAX_OTHER_GOALS:
+        hidden.append("custom goals")
+    return hidden

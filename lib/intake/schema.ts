@@ -65,6 +65,7 @@ export const MAX_HOME_LOANS = 2;
 export const MAX_LIC = 3;
 export const MAX_ULIPS = 2;
 export const MAX_RSU_COMPANIES = 3;
+export const MAX_OTHER_GOALS = 5;
 /** Airtable has vesting columns for four years per company. */
 export const MAX_RSU_YEARS = 4;
 
@@ -94,6 +95,12 @@ export const GOALS = [
   { label: "Vaccation", amount: "capital_required_vaccation", year: "target_year_vaccation" },
   { label: "Other goal", amount: "capital_required_other_goal", year: "target_year_other_goal" },
 ] as const;
+
+/** The n-th custom goal's columns. Airtable has one, unnumbered; the API reads _2, _3... as well. */
+export function otherGoalKeys(n: number) {
+  const s = n === 1 ? "" : `_${n}`;
+  return { name: `other_goal_name${s}`, amount: `capital_required_other_goal${s}`, year: `target_year_other_goal${s}` };
+}
 
 /** Shown to people; the stored value keeps Airtable's spelling. */
 export const GOAL_DISPLAY: Record<string, string> = { Vaccation: "Vacation" };
@@ -143,6 +150,10 @@ export function childCount(v: Values): number {
   return yes(v.has_kids) ? count(v.is_kids, MAX_CHILDREN) : 0;
 }
 
+export function otherGoalCount(v: Values): number {
+  return list(v.other_financial_goals).includes("Other goal") ? count(v.no_other_goals, MAX_OTHER_GOALS) : 0;
+}
+
 /** Airtable names child 1's SSY columns differently from children 2 and 3. */
 export function ssyKeys(n: number) {
   return n === 1
@@ -157,10 +168,12 @@ export function linkableGoals(v: Values): string[] {
     const name = childName(v, n);
     if (str(v[`child_${n}_graduation_stream`])) out.push(`${name} graduation`);
     if (yes(v[`child_${n}_plan_pg`])) out.push(`${name} post graduation`);
+    if (yes(v[`child_${n}_plan_marriage`])) out.push(`${name} Marriage`);
   }
   for (const g of list(v.other_financial_goals)) {
-    out.push(g === "Other goal" ? str(v.other_goal_name) || "Other goal" : GOAL_DISPLAY[g] ?? g);
+    if (g !== "Other goal") out.push(GOAL_DISPLAY[g] ?? g);
   }
+  for (const n of range(otherGoalCount(v))) out.push(str(v[otherGoalKeys(n).name]) || `Other goal ${n}`);
   return out;
 }
 
@@ -428,12 +441,42 @@ const loans: Section = {
   },
 };
 
+/** Each child's marriage. It can fall after the client retires, so it is not capped at that year. */
+function marriageFields(v: Values, n: number): Field[] {
+  const p = `child_${n}_`;
+  const name = childName(v, n);
+  const group = `${name}'s marriage`;
+  const f: Field[] = [
+    { key: `${p}plan_marriage`, label: "Plan for this?", type: "choice", options: YES_NO, wide: true, group },
+  ];
+  if (yes(v[`${p}plan_marriage`])) {
+    const legalAge = v[`${p}gender`] === "Female" ? 18 : 21;
+    const born = Number(/^(\d{4})-/.exec(str(v[`${p}dob`]))?.[1]) || null;
+    const from = born ? born + legalAge : 0;
+    f.push(
+      { key: `${p}marriage_cost`, label: "Cost in today's money", type: "money", required: true, group },
+      {
+        key: `${p}marriage_year`,
+        label: "Target year",
+        type: "year",
+        required: true,
+        min: Math.max(thisYear() + 1, from),
+        max: thisYear() + 50,
+        hint: from > thisYear() ? `${name} turns ${legalAge} in ${from}.` : undefined,
+        group,
+      },
+    );
+  }
+  return f;
+}
+
 const goals: Section = {
   id: "goals",
   title: "Goals",
   lead: "Retirement and your children's education are planned already. Anything else?",
   fields: (v) => {
-    const f: Field[] = [
+    const f: Field[] = range(childCount(v)).flatMap((n) => marriageFields(v, n));
+    f.push(
       {
         key: "other_financial_goals",
         label: "Other goals",
@@ -441,28 +484,34 @@ const goals: Section = {
         options: GOALS.map((g) => g.label),
         wide: true,
       },
-    ];
+    );
     const picked = list(v.other_financial_goals);
     const last = retirementYear(v);
     for (const g of GOALS) {
       if (!picked.includes(g.label)) continue;
-      const group = g.label === "Other goal" ? str(v.other_goal_name) || "Other goal" : GOAL_DISPLAY[g.label] ?? g.label;
-      if (g.label === "Other goal") {
-        f.push({ key: "other_goal_name", label: "What is it?", type: "text", required: true, group });
-      }
-      f.push(
-        { key: g.amount, label: "Cost in today's money", type: "money", required: true, group },
+      const costAndYear = (keys: { amount: string; year: string }, group: string, by = last): Field[] => [
+        { key: keys.amount, label: "Cost in today's money", type: "money", required: true, group },
         {
-          key: g.year,
+          key: keys.year,
           label: "Target year",
           type: "year",
           required: true,
           min: thisYear() + 1,
-          max: last ?? thisYear() + 40,
-          hint: last ? `By ${last}, when you retire.` : undefined,
+          max: by ?? thisYear() + 40,
+          hint: by ? `By ${by}, when you retire.` : undefined,
           group,
         },
-      );
+      ];
+      if (g.label !== "Other goal") {
+        f.push(...costAndYear(g, GOAL_DISPLAY[g.label] ?? g.label));
+        continue;
+      }
+      f.push({ key: "no_other_goals", label: "How many other goals?", type: "choice", options: COUNT(MAX_OTHER_GOALS), required: true, group: "Other goals" });
+      for (const n of range(otherGoalCount(v))) {
+        const keys = otherGoalKeys(n);
+        const group = str(v[keys.name]) || `Other goal ${n}`;
+        f.push({ key: keys.name, label: "What is it?", type: "text", required: true, wide: true, group }, ...costAndYear(keys, group, null)); // may follow retirement, e.g. travel
+      }
     }
     return f;
   },

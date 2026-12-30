@@ -26,12 +26,12 @@ def read_financial_goals(fields, current_year=None):
 
     unmatched = selected.copy()
 
-    def add(label, amount_key, year_key, name=None):
+    def add(label, amount_key, year_key, name=None, child_slot=None):
         amount_raw, year_raw = fields.get(amount_key), fields.get(year_key)
         amount, target = _number(amount_raw), _number(year_raw)
         custom = label == "Other Goal"
         title = name or label
-        if not name and not any(v not in (None, "", 0, "0") for v in (amount_raw, year_raw)):
+        if (child_slot or not name) and not any(v not in (None, "", 0, "0") for v in (amount_raw, year_raw)):
             return
         unmatched.discard(label.casefold())
         unmatched.discard(title.casefold())
@@ -40,7 +40,7 @@ def read_financial_goals(fields, current_year=None):
             return
         if custom and not name:
             warnings.append("A custom goal has no name. It appears as Other Goal.")
-        if selected and label.casefold() not in selected and title.casefold() not in selected:
+        if selected and not child_slot and label.casefold() not in selected and title.casefold() not in selected:
             warnings.append(f"{title} has an amount and year but was not selected. Review its inclusion.")
         key = " ".join(title.casefold().split()), target, amount
         if key[0] == "retirement":
@@ -50,7 +50,10 @@ def read_financial_goals(fields, current_year=None):
             warnings.append(f"Duplicate {title} for {target} was counted once.")
             return
         seen.add(key)
-        goals.append({"goal_name": title, "capital_required_today": float(amount), "target_year": int(target)})
+        goal = {"goal_name": title, "capital_required_today": float(amount), "target_year": int(target)}
+        if child_slot:
+            goal["child_slot"] = child_slot
+        goals.append(goal)
 
     add("Home Purchase - Residential", "capital_required_for_home_purchase", "target_year_home_purchase")
     add("Real Estate", "capital_required_real_estate", "target_year_real_estate")
@@ -65,6 +68,14 @@ def read_financial_goals(fields, current_year=None):
     for suffix in [""] + [f"_{slot}" for slot in sorted(slots)]:
         name = str(fields.get("other_goal_name" + suffix) or "").strip()
         add("Other Goal", "capital_required_other_goal" + suffix, "target_year_other_goal" + suffix, name)
+    # Marriage goals belong to a child, so they need no selection. "<name> Marriage" is the form
+    # the allocation step recognises when it draws on that child's SSY account.
+    marriage_slots = {int(m[1]) for field in fields if (m := re.fullmatch(
+        r"child_([1-9][0-9]*)_marriage_(?:cost|year)", field))}
+    for slot in sorted(marriage_slots):
+        child = " ".join(str(fields.get(f"child_{slot}_name") or "").split())
+        add("Marriage", f"child_{slot}_marriage_cost", f"child_{slot}_marriage_year",
+            f"{child or f'Child {slot}'} Marriage", child_slot=slot)
     for label in sorted(unmatched):
         warnings.append(f"Review the selection '{label}'. No matching goal fields were found.")
     return goals, list(dict.fromkeys(warnings))

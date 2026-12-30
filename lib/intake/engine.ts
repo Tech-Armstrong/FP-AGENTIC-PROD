@@ -9,8 +9,11 @@
 
 import {
   GOALS,
+  GOAL_DISPLAY,
+  MAX_OTHER_GOALS,
   PROPERTY_KINDS,
   SECTIONS,
+  otherGoalKeys,
   sectionFields,
   ssyKeys,
   str,
@@ -227,6 +230,8 @@ export function fieldsFromClientData(payload: unknown): Values {
     if (ssy) {
       const keys = ssyKeys(n);
       v[`${c}has_ssy`] = "Yes";
+      // Only a girl can have an SSY account; without this a blank gender would hide it, and a save drop it.
+      if (!v[`${c}gender`]) v[`${c}gender`] = "Female";
       put(keys.balance, num(ssy.current_value));
       put(`${c}ssy_contribution`, num(ssy.annual_contribution));
       put(keys.opened, isoDate(ssy.commencement_date));
@@ -370,15 +375,35 @@ export function fieldsFromClientData(payload: unknown): Values {
   }
 
   const picked: string[] = [];
+  let others = 0;
   for (const g of arr(p.financial_goals)) {
     const name = str(g.goal_name);
-    const known = GOALS.find((x) => x.label.toLowerCase() === name.toLowerCase());
-    const slot = known ?? (picked.includes("Other goal") ? null : GOALS[GOALS.length - 1]);
-    if (!slot || picked.includes(slot.label)) continue;
-    picked.push(slot.label);
-    if (!known) v.other_goal_name = name;
+    const child = num(g.child_slot);
+    if (child) {
+      v[`child_${child}_plan_marriage`] = "Yes";
+      put(`child_${child}_marriage_cost`, num(g.capital_required_today));
+      put(`child_${child}_marriage_year`, num(g.target_year));
+      continue;
+    }
+    // The planner says "Vacation"; the stored option keeps Airtable's "Vaccation".
+    const known = GOALS.find((x) => (GOAL_DISPLAY[x.label] ?? x.label).toLowerCase() === name.toLowerCase());
+    let slot: { amount: string; year: string };
+    if (known && known.label !== "Other goal" && !picked.includes(known.label)) {
+      picked.push(known.label);
+      slot = known;
+    } else {
+      if (others === MAX_OTHER_GOALS) continue; // the API refuses to save such a client from the form
+      others += 1;
+      const keys = otherGoalKeys(others);
+      put(keys.name, name);
+      slot = keys;
+    }
     put(slot.amount, num(g.capital_required_today));
     put(slot.year, num(g.target_year));
+  }
+  if (others) {
+    picked.push("Other goal");
+    v.no_other_goals = String(others);
   }
   if (picked.length) v.other_financial_goals = picked;
 

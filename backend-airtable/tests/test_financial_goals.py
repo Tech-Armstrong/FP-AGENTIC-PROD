@@ -50,3 +50,13 @@ def test_invalid_entries_have_a_warning(amount, year):
     goals, warnings = read_financial_goals(
         dict(capital_required_car=amount, target_year_car=year), 2026)
     assert not goals and "Car" in warnings[0]
+
+
+def test_marriage_goal_is_named_after_the_child_and_needs_no_selection():
+    goals, warnings = read_financial_goals({
+        "other_financial_goals": ["Car"], "capital_required_car": 100, "target_year_car": 2030,
+        "child_2_name": "Asha Rao", "child_2_marriage_cost": 2500000, "child_2_marriage_year": 2045,
+    }, current_year=2026)
+    assert goals[1] == {"goal_name": "Asha Rao Marriage", "capital_required_today": 2500000.0,
+                        "target_year": 2045, "child_slot": 2}
+    assert warnings == []

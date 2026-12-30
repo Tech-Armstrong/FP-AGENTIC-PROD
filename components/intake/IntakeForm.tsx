@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, CheckCircle, Copy, DownloadSimple } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
@@ -19,6 +20,21 @@ import {
 
 const INPUT =
   "w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-heading placeholder:text-muted-foreground/70 transition-colors focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20";
+
+/** What the API returns after a save. The client link gets only the status. */
+type Saved = { status: "created" | "already_saved" | "updated"; record_id?: string; client_code?: string; version?: string; warnings: string[] };
+
+type Draft = { values: Values; step?: number; version?: string | null; submissionKey?: string };
+
+/** One key per new form, so sending twice cannot create two clients. (randomUUID needs https or localhost.) */
+function newSubmissionKey(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 
 const draftKey = (mode: IntakeMode, recordId: string | null) => `intake:draft:${recordId ?? mode}`;
 
@@ -318,7 +334,7 @@ function download(doc: IntakeDocument) {
   URL.revokeObjectURL(url);
 }
 
-function Done({ doc, mode, onBack }: { doc: IntakeDocument; mode: IntakeMode; onBack: () => void }) {
+function Done({ doc, saved, mode, onBack }: { doc: IntakeDocument; saved: Saved; mode: IntakeMode; onBack: () => void }) {
   const [copied, setCopied] = useState(false);
   const json = useMemo(() => JSON.stringify(doc, null, 2), [doc]);
   return (
@@ -327,13 +343,22 @@ function Done({ doc, mode, onBack }: { doc: IntakeDocument; mode: IntakeMode; on
         <CheckCircle className="mt-0.5 h-7 w-7 shrink-0 text-green-600 dark:text-green-400" weight="duotone" aria-hidden />
         <div>
           <h2 className="font-display text-xl font-semibold text-heading">
-            {mode === "client" ? "Thank you" : "Details captured"}
+            {mode === "client" ? "Thank you" : `Saved${saved.client_code ? ` as ${saved.client_code}` : ""}`}
           </h2>
           <p className="mt-1 text-sm text-body">
             {mode === "client"
               ? "Your advisor will be in touch to walk you through your plan."
-              : `${Object.keys(doc.fields).length} answers for ${doc.fields.Name ?? "the client"}.`}
+              : saved.status === "already_saved"
+                ? "This form was already saved. Changes made after the first save are not included; use Make changes to add them."
+                : `${doc.fields.Name ?? "The client"} is up to date in the client database.`}
           </p>
+          {mode === "advisor" && saved.warnings.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 text-sm text-amber-700 dark:text-amber-400">
+              {saved.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -356,9 +381,18 @@ function Done({ doc, mode, onBack }: { doc: IntakeDocument; mode: IntakeMode; on
             {copied ? "Copied" : "Copy JSON"}
           </button>
         )}
-        <button type="button" onClick={onBack} className={BTN_SECONDARY}>
-          Make changes
-        </button>
+        {mode === "advisor" &&
+          (saved.status === "updated" ? (
+            <button type="button" onClick={onBack} className={BTN_SECONDARY}>
+              Make changes
+            </button>
+          ) : (
+            saved.record_id && (
+              <Link href={`/intake?client=${encodeURIComponent(saved.record_id)}`} className={BTN_SECONDARY}>
+                Make changes
+              </Link>
+            )
+          ))}
       </div>
       {mode === "advisor" && (
         <pre className="max-h-[28rem] overflow-auto rounded-xl border border-border bg-canvas p-4 font-mono text-xs leading-relaxed text-body">
@@ -381,6 +415,14 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
   const [showErrors, setShowErrors] = useState(false);
   const [doc, setDoc] = useState<IntakeDocument | null>(null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** Something was typed since loading: only then is a draft worth keeping. */
+  const [dirty, setDirty] = useState(false);
+  /** The version of the client these answers started from; the API refuses a save over a newer one. */
+  const [version, setVersion] = useState<string | null>(null);
+  const [submissionKey, setSubmissionKey] = useState("");
   const topRef = useRef<HTMLDivElement>(null);
   const reviewStep = SECTIONS.length;
 
@@ -390,15 +432,19 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
     const draft = typeof window !== "undefined" ? window.localStorage.getItem(key) : null;
     if (draft) {
       try {
-        const saved = JSON.parse(draft) as { values: Values; step?: number };
-        setValues(saved.values ?? {});
-        setStep(Math.min(saved.step ?? 0, reviewStep));
+        const d = JSON.parse(draft) as Draft;
+        setValues(d.values ?? {});
+        setStep(Math.min(d.step ?? 0, reviewStep));
+        setVersion(d.version ?? null);
+        setSubmissionKey(d.submissionKey || newSubmissionKey());
+        setDirty(true);
         setReady(true);
         return;
       } catch {
         window.localStorage.removeItem(key);
       }
     }
+    setSubmissionKey(newSubmissionKey());
     if (!recordId) {
       setReady(true);
       return;
@@ -406,12 +452,13 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
     fetch(`/api/airtable/clients/${encodeURIComponent(recordId)}`)
       .then(async (r) => {
         const body = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Could not load the client (${r.status}).`);
+        if (!r.ok) throw new Error(`Could not load the client (${r.status}).`);
         return body;
       })
       .then((body) => {
         if (cancelled) return;
         setValues(fieldsFromClientData(body.client_data));
+        setVersion(typeof body.version === "string" ? body.version : null);
       })
       .catch((e: Error) => !cancelled && setLoadError(e.message))
       .finally(() => !cancelled && setReady(true));
@@ -422,16 +469,17 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
 
   // Autosave the draft a moment after typing stops.
   useEffect(() => {
-    if (!ready || doc) return;
+    if (!ready || doc || !dirty) return;
     const t = setTimeout(() => {
-      window.localStorage.setItem(key, JSON.stringify({ values, step }));
+      window.localStorage.setItem(key, JSON.stringify({ values, step, version, submissionKey } satisfies Draft));
       setSavedAt(Date.now());
     }, 500);
     return () => clearTimeout(t);
-  }, [values, step, key, ready, doc]);
+  }, [values, step, key, ready, doc, dirty, version, submissionKey]);
 
   const change = useCallback(
     (k: string, v: unknown) => {
+      setDirty(true);
       setValues((cur) => applyChange(cur, k, v, mode));
       setTouched((t) => (t.has(k) ? t : new Set(t).add(k)));
     },
@@ -450,7 +498,8 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
 
   const next = () => go(step + 1);
 
-  const submit = () => {
+  const submit = async () => {
+    if (saving) return;
     const bad = firstInvalidSection(values, mode);
     if (bad >= 0) {
       go(bad);
@@ -458,10 +507,34 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
       return;
     }
     const finished = toDocument(values, mode, "submitted", recordId);
-    // No server store yet: keep the latest submission per client in this browser.
-    window.localStorage.setItem(`intake:submitted:${recordId ?? finished.updated_at}`, JSON.stringify(finished));
-    window.localStorage.removeItem(key);
-    setDoc(finished);
+    setSaveError(null);
+    if (recordId && !version) {
+      setSaveError("These answers are not linked to the client's saved details. Choose Start over to load them, then make your changes again.");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(recordId ? `/api/airtable/clients/${encodeURIComponent(recordId)}` : "/api/airtable/clients", {
+        method: recordId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          recordId
+            ? { fields: finished.fields, base_version: version }
+            : { source: mode, submission_key: submissionKey, fields: finished.fields },
+        ),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof body?.error === "string" ? body.error : `Could not save (${res.status}).`);
+      window.localStorage.removeItem(key);
+      setDirty(false);
+      setVersion(body.version ?? null);
+      setSaved(body as Saved);
+      setDoc(finished);
+    } catch (e) {
+      setSaveError((e as Error).message); // the draft stays, so nothing typed is lost
+    } finally {
+      setSaving(false);
+    }
   };
 
   const startOver = () => {
@@ -550,7 +623,7 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
         </ol>
         {!doc && (
           <div className="mt-4 hidden px-3 text-xs text-muted-foreground lg:block">
-            {savedAt ? "Draft saved on this device." : "Your answers save as you type."}
+            {savedAt ? "Draft kept on this device." : "A draft is kept on this device as you type."}
             <button type="button" onClick={startOver} className="mt-1 block font-semibold text-body hover:text-heading">
               Start over
             </button>
@@ -562,12 +635,12 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
       <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 shadow-elevation-sm sm:p-7">
         {loadError && (
           <p className="mb-5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
-            {loadError} You can still fill the form in.
+            {loadError} Reload the page to try again.
           </p>
         )}
 
-        {doc ? (
-          <Done doc={doc} mode={mode} onBack={() => { setDoc(null); go(reviewStep); }} />
+        {doc && saved ? (
+          <Done doc={doc} saved={saved} mode={mode} onBack={() => { setDoc(null); go(reviewStep); }} />
         ) : (
           <div key={step} className="tab-panel-enter" style={{ "--tab-shift": "10px" } as CSSProperties}>
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
@@ -608,6 +681,18 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
               )}
             </div>
 
+            {saveError && !section && (
+              <div role="alert" className="mt-6 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+                <p>{saveError}</p>
+                <p className="mt-1">
+                  Your answers are still here.{" "}
+                  <button type="button" onClick={() => download(toDocument(values, mode, "draft", recordId))} className="font-semibold underline">
+                    Download a copy
+                  </button>
+                </p>
+              </div>
+            )}
+
             <div className="mt-8 flex items-center justify-between gap-3 border-t border-border pt-5">
               <button type="button" onClick={() => go(step - 1)} disabled={step === 0} className={cn(BTN_SECONDARY, step === 0 && "invisible")}>
                 <ArrowLeft className="h-4 w-4" aria-hidden />
@@ -619,8 +704,8 @@ export function IntakeForm({ mode, recordId = null }: { mode: IntakeMode; record
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </button>
               ) : (
-                <button type="button" onClick={submit} className={BTN_PRIMARY}>
-                  {mode === "client" ? "Send to my advisor" : "Save details"}
+                <button type="button" onClick={() => void submit()} disabled={saving} className={BTN_PRIMARY}>
+                  {saving ? "Saving…" : mode === "client" ? "Send to my advisor" : "Save details"}
                 </button>
               )}
             </div>

@@ -195,3 +195,16 @@ def test_bad_values_warn_instead_of_failing():
     assert out.client["desired_retirement_age"] is None
     assert out.fixed_income_holdings[0]["interest_rate"] is None
     assert len([w for w in out.warnings if "left empty" in w]) == 3
+
+
+def test_marriage_goal_is_linked_to_its_child():
+    out = t(child_1_marriage_cost="2500000", child_1_marriage_year="2045")
+    goal = next(g for g in out.financial_goals if g["goal_type"] == "marriage")
+    assert (goal["goal_name"], goal["target_year"], goal["_child_order"]) == ("Kid Marriage", 2045, 1)
+    assert not [w for w in out.warnings if "marriage" in w.lower()]
+
+
+def test_marriage_goal_without_a_year_is_kept_in_extra():
+    out = t(child_1_marriage_cost="2500000")
+    assert all(g["goal_type"] != "marriage" for g in out.financial_goals)
+    assert out.client["extra"]["child_1_marriage_cost"] == "2500000"

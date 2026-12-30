@@ -375,7 +375,7 @@ Airtable record
 
 | Concern | Current behavior |
 |---------|------------------|
-| Intake form (`/intake`) | Produces `{ schema: "client-intake", version, status, source, record_id, updated_at, fields }`. `fields` uses **Airtable column names**, so `airtable_record_to_client_data(fields)` maps it unchanged (round-trip verified). Planned store: Postgres JSONB (not built). Helper keys (`has_kids`, `marital_status`, `has_home_loan`, `has_fd`, `has_lic`, `has_life_cover`, `no_ulips`, `child_N_has_ssy`, `child_N_plan_pg`, `property_kinds`) steer the form and are ignored by the mapper. Note: `is_kids` holds the child **count** (1–3) as in Airtable. |
+| Intake form (`/intake`) | Produces `{ schema: "client-intake", version, status, source, record_id, updated_at, fields }`. `fields` uses **Airtable column names**, so `airtable_record_to_client_data(fields)` maps it unchanged (round-trip verified). Stored in the normalised Postgres tables. Helper keys (`has_kids`, `marital_status`, `has_home_loan`, `has_fd`, `has_lic`, `has_life_cover`, `no_ulips`, `child_N_has_ssy`, `child_N_plan_pg`, `property_kinds`) steer the form and are ignored by the mapper. Note: `is_kids` holds the child **count** (1–3) as in Airtable. Submissions are saved to Postgres (plan 0020). |
 | Source of truth for inputs | Airtable, or Postgres with `CLIENT_STORE=postgres`; **spouse fields** and **education destinations** (Domestic/International) editable in-app (PATCH → the active store; Postgres writes are recorded in `audit_log` as `dashboard`). Plan inputs (rates, education target amounts, annuity) remain request-scoped overrides only. |
 | Plan persistence | None server-side; refresh loses plan and cached `workflow_state` (PPT download requires re-running Make plan) |
 | Chat thread persistence | `MemorySaver` in agent process only; lost on agent restart |
@@ -411,7 +411,7 @@ Airtable record
 | `app/layout.tsx` | `CopilotKit` provider, optional `agent="dashboard_agent"` |
 | `app/page.tsx` | `CopilotSidebar`, clock readable, `ClientsDashboard` |
 | `app/intake/page.tsx` | Client intake form (replaces the Airtable form). `/intake` = advisor, new client; `/intake?client=<record_id>` = advisor, existing client pre-filled from `GET /api/airtable/clients/{id}`; `/intake?for=client` = shareable client link (no advisor-only fields, no record lookup) |
-| `components/intake/IntakeForm.tsx` | Intake UI: free section switching, profile-complete % (overall + per section), localStorage draft autosave, review, submit → JSON document (download / copy). **No server store yet** — submissions stay in the browser (`intake:submitted:*`) |
+| `components/intake/IntakeForm.tsx` | Intake UI: free section switching, profile-complete % (overall + per section), localStorage draft autosave, review, submit → saves to Postgres (plan 0020): `POST` for a new client, `PUT` for an existing one. Errors keep the draft; a JSON copy can be downloaded |
 | `components/IntakeStartCards.tsx` | Empty-dashboard cards: Record meeting (placeholder), Upload Excel (placeholder, picks a file only), Fill / share form |
 | `lib/intake/schema.ts` | Declarative sections; each section's fields are a pure function of the answers (event-driven: options/visibility change with earlier choices). Field keys = Airtable column names |
 | `lib/intake/engine.ts` | `applyChange`/`settle` (drop answers a change made invalid), `collect`, `toDocument`, validation, `progress`, `fieldsFromClientData` (planner payload → answers) |
@@ -451,7 +451,7 @@ Airtable record
 | File | Role |
 |------|------|
 | `backend/airtable_main.py` | Airtable CRUD mapping, `/financial-plan/run`, RSU routes |
-| `backend-airtable/postgres_store.py` | Postgres client store (`CLIENT_STORE=postgres`): list, rebuild Airtable-shaped fields, PATCH whitelist writes. Mapper slot limits apply: 3 children, 3 FDs, 2 home loans, 3 LIC, 2 ULIPs, 1 car/personal loan, 1 bond, 1 spouse FD/bond |
+| `backend-airtable/postgres_store.py` | Postgres client store (`CLIENT_STORE=postgres`): list, rebuild Airtable-shaped fields, PATCH whitelist writes, intake-form create/replace (plan 0020), marriage goals linked to a child (`child_N_marriage_cost/_year` → `"<child> Marriage"`). Mapper slot limits apply: 3 children, 3 FDs, 2 home loans, 3 LIC, 2 ULIPs, 1 car/personal loan, 1 bond, 1 spouse FD/bond |
 | `backend/db/schema.sql` | Postgres schema: normalised tables, audit log, `client_code`, `client_overview` view |
 | `backend/db/import_airtable.py` | Airtable (API or CSV) → Postgres importer; see `backend/db/README.md` |
 | `backend/financial_plan_runner.py` | Invoke workflow, build `summary` |
@@ -523,6 +523,8 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 | `POST` | `/api/copilotkit` | CopilotKit run payload | SSE (LangGraph) or adapter stream | `:8000` or Azure |
 | `GET` | `/api/airtable/clients` | — | `{ clients: [{ record_id, name }] }` | `GET :8001/clients` |
 | `GET` | `/api/airtable/clients/[id]` | — | `{ record_id, client_data: {...} }` | `GET :8001/clients/{id}` |
+| `POST` | `/api/airtable/clients` | Intake submission (plan 0020) | see `POST :8001/clients` | `POST :8001/clients` |
+| `PUT` | `/api/airtable/clients/[id]` | Intake edit (plan 0020) | see `PUT :8001/clients/{id}` | `PUT :8001/clients/{id}` |
 | `PATCH` | `/api/airtable/clients/[id]` | `{ fields: { spouse_*?, child_{1..3}_graduation_destination?, child_{1..3}_post_graduation_destination?, child_{1..3}_graduation_stream?, child_{1..3}_post_graduation_stream? } }` (whitelist; streams: UG `B.Tech`/`MBBS`/`B.Com`/`BBA`/`Other`, PG `M.Tech`/`MBA`/`MD`/`Other`, written with Airtable `typecast`) | `{ record_id, client_data }` | `PATCH :8001/clients/{id}` |
 | `POST` | `/api/financial-plan/run` | `{ record_id, education_targets?, interactive_goal_order?, overrides?: { epf_rate?, ppf_rate?, nps_rate?, mf_expected_return?, rsu_growth_rate?, desired_monthly_annuity?, retirement_age? } }` | `{ ok, summary, workflow_state }`, or with `interactive_goal_order: true` `{ ok, status: "awaiting_goal_order", thread_id, goals, note }`; or `{ detail }` | `POST :8001/financial-plan/run` |
 | `POST` | `/api/financial-plan/resume` | `{ thread_id, goal_order: string[] }` (goal keys, funded first → last) | `{ ok, status: "complete", summary, workflow_state }` or `{ detail }` | `POST :8001/financial-plan/resume` |
@@ -547,7 +549,9 @@ Repo-root `.env` is loaded by `agent/main.py`, `backend/airtable_main.py`, and p
 |--------|------|------|----------|
 | `GET` | `/health` | — | `{ status: "ok", client_store: "airtable" \| "postgres" }` |
 | `GET` | `/clients` | — | `{ clients: [{ record_id, name, client_code? }] }` (`record_id` is the Airtable record id, or `clients.id` UUID in Postgres mode; `client_code` only in Postgres mode) |
-| `GET` | `/clients/{record_id}` | — | `{ record_id, client_data }` |
+| `GET` | `/clients/{record_id}` | — | `{ record_id, client_data, version? }` (`version`: fingerprint of the stored fields, Postgres mode only) |
+| `POST` | `/clients` | `{ source: "advisor"\|"client", submission_key, fields }` | 201 `{ record_id, client_code, status, version, warnings }` (`source: client` gets only `status`, `warnings`). Same `submission_key` returns the first client. Postgres mode only, else 501 |
+| `PUT` | `/clients/{record_id}` | `{ fields, base_version }` | As above. 409 when `base_version` is not the current `version`, or when the client has details the form cannot show |
 | `PATCH` | `/clients/{record_id}` | `{ fields: { ... } }` spouse + education destination whitelist | `{ record_id, client_data }` (re-fetched after Airtable PATCH) |
 | `POST` | `/financial-plan/run` | `{ record_id, education_targets?, interactive_goal_order?: bool, overrides?: PlanOverrides }` (rates → investments; `rsu_growth_rate` → `investment_details.rsu_growth_rate`; `retirement_age` / `desired_monthly_annuity` → `client_data`) | `{ ok: true, summary: {...}, workflow_state: {...} }`; with `interactive_goal_order: true` and ≥ 2 goals `{ ok: true, status: "awaiting_goal_order", thread_id, goals: [{ goal_key, goal_name, target_year, target_corpus, corpus_needed, priority_score, suggested_rank, mostly_funded }], note }`; 422 when monthly household expenses are blank in Airtable; or HTTP error |
 | `POST` | `/financial-plan/resume` | `{ thread_id, goal_order: string[] }` | Same as a completed run; 400 if the order is not a permutation of the goal keys (run stays paused); 404 if the run expired / API restarted ("Click Make plan again.") |

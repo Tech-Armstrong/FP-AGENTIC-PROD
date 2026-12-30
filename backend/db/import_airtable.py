@@ -35,9 +35,9 @@ DERIVED_FIELDS = frozenset({
     "other_financial_goals",
     # Intake form (/intake) helper answers that steer the form; the mapper ignores them too.
     "has_kids", "marital_status", "has_home_loan", "has_fd", "has_lic", "has_life_cover",
-    "no_ulips", "property_kinds",
+    "no_ulips", "property_kinds", "no_other_goals",
 })
-DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"), re.compile(r"child_\d+_(?:has_ssy|plan_pg)"))
+DERIVED_PATTERNS = (re.compile(r"rsu_duration_\d+"), re.compile(r"child_\d+_(?:has_ssy|plan_pg|plan_marriage)"))
 
 
 # ── Value parsing ────────────────────────────────────────────────────────────
@@ -361,6 +361,17 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
             "education": education,
             "ssy": ssy,
         })
+        # Marriage goal, linked to this child. The name matches what the planner looks for.
+        cost_key, year_key = f"{p}marriage_cost", f"{p}marriage_year"
+        cost, year = r.money(cost_key), r.integer(year_key, low=1900, high=2200)
+        if cost and year is not None:
+            out.financial_goals.append({
+                "goal_type": "marriage", "goal_name": f"{child_name} Marriage", "capital_required_today": cost,
+                "target_year": year, "is_selected": True, "_child_order": len(out.children)})
+        elif _any(cost, year):
+            r.warnings.append(f"goal '{child_name} Marriage': needs both a positive amount and a target year; "
+                              f"not imported (kept in extra)")
+            r.used -= {cost_key, year_key}
 
     # ── Market holdings (self + spouse) ──────────────────────────────────────
     sip = r.money("current_sip_going_on")
@@ -503,7 +514,8 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
     goal_specs = list(GOAL_SLOTS) + [
         ("other", None, f"capital_required_other_goal{s}", f"target_year_other_goal{s}", f"other_goal_name{s}")
         for s in other_slots]
-    seen = set()
+    seen = {(" ".join(g["goal_name"].casefold().split()), g["target_year"], g["capital_required_today"])
+            for g in out.financial_goals}   # the children's marriage goals
     for spec in goal_specs:
         goal_type, label, amount_key, year_key = spec[:4]
         title = r.text(spec[4]) if len(spec) > 4 else label
@@ -538,7 +550,7 @@ def transform(fields: dict, record_id: str | None, slash_order: str | None) -> T
                                     "target_year": year, "is_selected": is_selected})
     type_labels = {t: lbl for t, lbl, *_ in GOAL_SLOTS} | {"other": "Other Goal"}
     matched = {g["goal_name"].casefold() for g in out.financial_goals} | {
-        type_labels[g["goal_type"]].casefold() for g in out.financial_goals}
+        type_labels[g["goal_type"]].casefold() for g in out.financial_goals if g["goal_type"] in type_labels}
     for label in sorted(selected - matched):
         r.warnings.append(f"other_financial_goals: {label!r} is ticked but has no matching goal fields")
 
@@ -666,6 +678,7 @@ CLIENT_TABLES = ("insurance_policies", "loans", "financial_goals", "rsu_grants",
 
 def _insert(conn, table: str, row: dict, returning: str | None = None):
     from psycopg import sql
+    from psycopg.rows import tuple_row
     from psycopg.types.json import Jsonb
 
     cols = [k for k in row if not k.startswith("_")]
@@ -674,8 +687,66 @@ def _insert(conn, table: str, row: dict, returning: str | None = None):
         sql.SQL(", ").join(sql.Placeholder() * len(cols)))
     if returning:
         query += sql.SQL(" RETURNING {}").format(sql.Identifier(returning))
-    cur = conn.execute(query, [Jsonb(row[c]) if c == "extra" else row[c] for c in cols])
-    return cur.fetchone()[0] if returning else None
+    with conn.cursor(row_factory=tuple_row) as cur:   # whatever row type the caller's connection uses
+        cur.execute(query, [Jsonb(row[c]) if c == "extra" else row[c] for c in cols])
+        return cur.fetchone()[0] if returning else None
+
+
+def relationship_manager_id(conn, name: str):
+    from psycopg.rows import tuple_row
+
+    with conn.cursor(row_factory=tuple_row) as cur:
+        rm = cur.execute("SELECT id FROM relationship_managers WHERE lower(full_name) = lower(%s)", (name,)).fetchone()
+    return rm[0] if rm else _insert(conn, "relationship_managers", {"full_name": name}, "id")
+
+
+def delete_client_details(conn, client_id) -> None:
+    for table in CLIENT_TABLES:
+        conn.execute(f"DELETE FROM {table} WHERE client_id = %s", (client_id,))
+
+
+def store_pan(conn, client_id, t: Transformed, pan_key: str | None) -> None:
+    if t.pan and pan_key:
+        conn.execute(
+            "UPDATE clients SET pan_ciphertext = pgp_sym_encrypt(%(pan)s, %(key)s), "
+            "pan_hmac = hmac(%(pan)s, %(key)s, 'sha256'), pan_last4 = right(%(pan)s, 4) WHERE id = %(id)s",
+            {"pan": t.pan, "key": pan_key, "id": client_id})
+    elif t.pan:
+        t.warnings.append("PAN: not stored because PAN_ENCRYPTION_KEY is not set")
+
+
+def write_client_details(conn, client_id, t: Transformed) -> None:
+    """Insert every detail row of one client (all tables except `clients`)."""
+    _insert(conn, "client_cashflow", dict(t.cashflow, client_id=client_id))
+    if t.spouse:
+        _insert(conn, "spouses", dict(t.spouse, client_id=client_id))
+    child_ids = {}
+    for child in t.children:
+        child_id = _insert(conn, "children", dict(child["row"], client_id=client_id), "id")
+        child_ids[child["row"]["display_order"]] = child_id
+        for row in child["education"]:
+            _insert(conn, "child_education_plans", dict(row, child_id=child_id))
+        for row in child["ssy"]:
+            _insert(conn, "child_savings_schemes", dict(row, child_id=child_id))
+    for table in ("market_holdings", "retirement_accounts", "fixed_income_holdings"):
+        for row in getattr(t, table):
+            _insert(conn, table, dict(row, client_id=client_id))
+    property_ids = {row["_key"]: _insert(conn, "real_estate", dict(row, client_id=client_id), "id")
+                    for row in t.real_estate}
+    for row in t.loans:
+        _insert(conn, "loans", dict(row, client_id=client_id, property_id=property_ids.get(row["_property_key"])))
+    for grant in t.rsu_grants:
+        grant_id = _insert(conn, "rsu_grants", dict(grant["row"], client_id=client_id), "id")
+        for row in grant["vestings"]:
+            _insert(conn, "rsu_vestings", dict(row, grant_id=grant_id))
+    goal_ids = {}
+    for row in t.financial_goals:
+        goal_ids.setdefault(row["goal_name"].casefold(), _insert(
+            conn, "financial_goals", dict(row, client_id=client_id, child_id=child_ids.get(row.get("_child_order"))),
+            "id"))
+    for row in t.insurance_policies:
+        label = (row.get("linked_goal_label") or "").casefold()
+        _insert(conn, "insurance_policies", dict(row, client_id=client_id, linked_goal_id=goal_ids.get(label)))
 
 
 def load(conn, t: Transformed, replace: bool, pan_key: str | None) -> tuple[str, str]:
@@ -689,15 +760,11 @@ def load(conn, t: Transformed, replace: bool, pan_key: str | None) -> tuple[str,
 
         client = dict(t.client, airtable_record_id=t.key)
         if t.relationship_manager:
-            rm = conn.execute("SELECT id FROM relationship_managers WHERE lower(full_name) = lower(%s)",
-                              (t.relationship_manager,)).fetchone()
-            client["relationship_manager_id"] = rm[0] if rm else _insert(
-                conn, "relationship_managers", {"full_name": t.relationship_manager}, "id")
+            client["relationship_manager_id"] = relationship_manager_id(conn, t.relationship_manager)
 
         if existing:
             client_id, status = existing[0], "replaced"
-            for table in CLIENT_TABLES:
-                conn.execute(f"DELETE FROM {table} WHERE client_id = %s", (client_id,))
+            delete_client_details(conn, client_id)
             from psycopg.types.json import Jsonb
 
             sets = ", ".join(f"{k} = %s" for k in client)
@@ -706,41 +773,8 @@ def load(conn, t: Transformed, replace: bool, pan_key: str | None) -> tuple[str,
         else:
             client_id, status = _insert(conn, "clients", client, "id"), "inserted"
 
-        if t.pan and pan_key:
-            conn.execute(
-                "UPDATE clients SET pan_ciphertext = pgp_sym_encrypt(%(pan)s, %(key)s), "
-                "pan_hmac = hmac(%(pan)s, %(key)s, 'sha256'), pan_last4 = right(%(pan)s, 4) WHERE id = %(id)s",
-                {"pan": t.pan, "key": pan_key, "id": client_id})
-        elif t.pan:
-            t.warnings.append("PAN: not stored because PAN_ENCRYPTION_KEY is not set")
-
-        _insert(conn, "client_cashflow", dict(t.cashflow, client_id=client_id))
-        if t.spouse:
-            _insert(conn, "spouses", dict(t.spouse, client_id=client_id))
-        for child in t.children:
-            child_id = _insert(conn, "children", dict(child["row"], client_id=client_id), "id")
-            for row in child["education"]:
-                _insert(conn, "child_education_plans", dict(row, child_id=child_id))
-            for row in child["ssy"]:
-                _insert(conn, "child_savings_schemes", dict(row, child_id=child_id))
-        for table in ("market_holdings", "retirement_accounts", "fixed_income_holdings"):
-            for row in getattr(t, table):
-                _insert(conn, table, dict(row, client_id=client_id))
-        property_ids = {row["_key"]: _insert(conn, "real_estate", dict(row, client_id=client_id), "id")
-                        for row in t.real_estate}
-        for row in t.loans:
-            _insert(conn, "loans", dict(row, client_id=client_id, property_id=property_ids.get(row["_property_key"])))
-        for grant in t.rsu_grants:
-            grant_id = _insert(conn, "rsu_grants", dict(grant["row"], client_id=client_id), "id")
-            for row in grant["vestings"]:
-                _insert(conn, "rsu_vestings", dict(row, grant_id=grant_id))
-        goal_ids = {}
-        for row in t.financial_goals:
-            goal_ids.setdefault(row["goal_name"].casefold(),
-                                _insert(conn, "financial_goals", dict(row, client_id=client_id), "id"))
-        for row in t.insurance_policies:
-            label = (row.get("linked_goal_label") or "").casefold()
-            _insert(conn, "insurance_policies", dict(row, client_id=client_id, linked_goal_id=goal_ids.get(label)))
+        store_pan(conn, client_id, t, pan_key)
+        write_client_details(conn, client_id, t)
         code = conn.execute("SELECT client_code FROM clients WHERE id = %s", (client_id,)).fetchone()[0]
         return code, status
 

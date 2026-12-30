@@ -108,3 +108,21 @@ Tests for the store need a throwaway database whose name contains `test`:
 ```bash
 TEST_DATABASE_URL=postgresql://postgres:<password>@localhost:5432/fp_test python -m pytest backend-airtable/tests/test_postgres_store.py
 ```
+
+## 5. Upgrading an existing database
+
+`schema.sql` is for new databases. For one created earlier, run each file in `migrations/`
+in order (they are safe to repeat), after a backup:
+
+```bash
+pg_dump -Fc -f before.dump "$DATABASE_URL"
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/db/migrations/0020_marriage_goals.sql
+```
+
+## 6. Saving from the intake form (plan 0020)
+
+`/intake` saves through `POST /clients` and `PUT /clients/{id}`, using the importer's
+`transform()`. Changes appear in `audit_log` as `intake-form`. An edit replaces the client's
+detail rows, so it is refused (409) if the client changed since the form was opened, or has
+rows the form cannot show. A child's marriage is a `financial_goals` row with
+`goal_type = 'marriage'` and `child_id` set, one per child.

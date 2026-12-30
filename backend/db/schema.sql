@@ -304,7 +304,9 @@ CREATE TRIGGER loans_touch BEFORE UPDATE ON loans FOR EACH ROW EXECUTE FUNCTION 
 CREATE TABLE financial_goals (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     client_id               UUID NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-    goal_type               TEXT NOT NULL CHECK (goal_type IN ('home_purchase', 'real_estate', 'car', 'vacation', 'other')),
+    goal_type               TEXT NOT NULL CONSTRAINT financial_goals_goal_type_check
+                            CHECK (goal_type IN ('home_purchase', 'real_estate', 'car', 'vacation', 'marriage', 'other')),
+    child_id                UUID REFERENCES children(id) ON DELETE CASCADE,  -- whose marriage; set only for goal_type 'marriage'
     goal_name               TEXT NOT NULL,      -- fixed label for typed goals; AT: other_goal_name for 'other'
     capital_required_today  money_inr NOT NULL CHECK (capital_required_today > 0),
                             -- AT: capital_required_for_home_purchase | capital_required_real_estate |
@@ -317,9 +319,11 @@ CREATE TABLE financial_goals (
     priority_order          SMALLINT,           -- last advisor-chosen order (plan 0012 HITL), optional
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
     row_version             INTEGER NOT NULL DEFAULT 1,
+    CONSTRAINT financial_goals_marriage_child CHECK ((goal_type = 'marriage') = (child_id IS NOT NULL)),
     CHECK (lower(trim(goal_name)) <> 'retirement')   -- mirrors financial_goals.py rule
 );
 CREATE INDEX financial_goals_client_idx ON financial_goals (client_id);
+CREATE UNIQUE INDEX financial_goals_one_marriage_idx ON financial_goals (child_id);
 CREATE UNIQUE INDEX financial_goals_dedupe_idx
     ON financial_goals (client_id, lower(trim(goal_name)), target_year, capital_required_today);
 CREATE TRIGGER financial_goals_touch BEFORE UPDATE ON financial_goals FOR EACH ROW EXECUTE FUNCTION touch_row();
